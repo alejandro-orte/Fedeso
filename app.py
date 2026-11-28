@@ -129,6 +129,25 @@ def get_image_base64(file_path):
 LOGO_URL = get_image_base64("fedeso imagen web.png")
 
 
+SILUETA_FOTO = "data:image/svg+xml;base64," + base64.b64encode(
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">'
+    b'<rect width="120" height="120" fill="#e2e8f0"/>'
+    b'<circle cx="60" cy="46" r="22" fill="#94a3b8"/>'
+    b'<path d="M20 120c0-26 18-42 40-42s40 16 40 42z" fill="#94a3b8"/></svg>'
+).decode()
+TAMANO_MAX_FOTO = 2 * 1024 * 1024  # 2 MB
+
+
+def html_foto(foto: str) -> str:
+    """Círculo con la foto del usuario, o la silueta si no tiene foto."""
+    src = foto or SILUETA_FOTO
+    return (
+        '<div style="text-align:center; margin-bottom:10px;">'
+        f'<img src="{src}" alt="Foto de perfil" style="width:110px; height:110px; border-radius:50%; '
+        'object-fit:cover; border:3px solid #2563eb;"></div>'
+    )
+
+
 def dinero(valor) -> str:
     return f"${valor:,.0f}"
 
@@ -229,6 +248,42 @@ else:
             """,
             unsafe_allow_html=True,
         )
+
+        # ---- Foto de perfil ----
+        try:
+            foto_actual = db.get_foto(st.session_state["usuario"])
+        except Exception:
+            foto_actual = ""
+        st.markdown(html_foto(foto_actual), unsafe_allow_html=True)
+        with st.expander("📷 Cambiar mi foto"):
+            archivo = st.file_uploader("Foto (JPG o PNG, máximo 2 MB)", type=["jpg", "jpeg", "png"],
+                                       key="uploader_foto")
+            col_g, col_q = st.columns(2)
+            foto_guardada = False
+            if col_g.button("💾 Guardar", key="btn_guardar_foto", use_container_width=True,
+                            disabled=archivo is None):
+                if archivo.size > TAMANO_MAX_FOTO:
+                    st.error("La foto supera 2 MB. Elija una imagen más pequeña.")
+                else:
+                    try:
+                        datos = base64.b64encode(archivo.getvalue()).decode()
+                        db.guardar_foto(st.session_state["usuario"], f"data:{archivo.type};base64,{datos}")
+                        foto_guardada = True
+                    except Exception as e:
+                        mensaje_db_error(e)
+            foto_quitada = False
+            if col_q.button("🗑️ Quitar", key="btn_quitar_foto", use_container_width=True,
+                            disabled=not foto_actual):
+                try:
+                    db.guardar_foto(st.session_state["usuario"], "")
+                    foto_quitada = True
+                except Exception as e:
+                    mensaje_db_error(e)
+            if foto_guardada or foto_quitada:
+                st.session_state["msg_foto"] = "Foto actualizada." if foto_guardada else "Foto quitada."
+                st.rerun()
+            if "msg_foto" in st.session_state:
+                st.success(st.session_state.pop("msg_foto"))
 
         pantalla = st.session_state["pantalla"]
         opciones_menu = [

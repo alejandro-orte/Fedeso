@@ -16,6 +16,8 @@ def _pool():
     # se muestra en pantalla. El pool oculta ese motivo y solo dice "couldn't get a connection".
     with psycopg.connect(url, connect_timeout=10) as prueba:
         prueba.execute("SELECT 1")
+        # Columna de foto de perfil (se agrega sola si la base aún no la tiene).
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto text NOT NULL DEFAULT ''")
     # El pool reconecta solo cuando Neon suspende el cómputo por inactividad.
     return ConnectionPool(
         conninfo=url,
@@ -50,6 +52,19 @@ def get_usuario(usuario: str):
         return conn.execute(
             "SELECT usuario, contrasena, nombre, rol FROM usuarios WHERE usuario = %s", (usuario,)
         ).fetchone()
+
+
+def get_foto(usuario: str) -> str:
+    """Devuelve la foto de perfil como data URL, o cadena vacía si no tiene."""
+    with _pool().connection() as conn:
+        row = conn.execute("SELECT foto FROM usuarios WHERE usuario = %s", (usuario,)).fetchone()
+    return row["foto"] if row and row["foto"] else ""
+
+
+def guardar_foto(usuario: str, foto: str):
+    """Guarda la foto (data URL). Con cadena vacía se quita la foto."""
+    with _pool().connection() as conn:
+        conn.execute("UPDATE usuarios SET foto = %s WHERE usuario = %s", (foto, usuario))
 
 
 def listar_usuarios():
