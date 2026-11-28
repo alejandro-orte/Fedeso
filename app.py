@@ -1,5 +1,7 @@
 import base64
+import logging
 import os
+import time
 from datetime import date
 
 import pandas as pd
@@ -7,7 +9,10 @@ import streamlit as st
 
 import db
 import logica as L
-from seguridad import hash_password, verificar_password
+from seguridad import LimitadorIntentos, clave_es_valida, hash_password, verificar_password
+
+log = logging.getLogger("fedeso")
+MINUTOS_INACTIVIDAD = 20  # la sesión se cierra tras este tiempo sin actividad
 
 # =========================================================
 # CONFIGURACIÓN DE PÁGINA
@@ -172,8 +177,19 @@ BADGES_CREDITO = {
 }
 
 
+@st.cache_resource(show_spinner=False)
+def get_limitador():
+    # cache_resource: el contador de intentos sobrevive a los reruns de Streamlit.
+    return LimitadorIntentos()
+
+
 def mensaje_db_error(e: Exception):
-    st.error(f"No se pudo completar la operación en la base de datos: {e}")
+    # El detalle técnico se registra en el servidor; al usuario solo se le muestra un aviso genérico.
+    # El administrador sí ve el detalle para poder diagnosticar.
+    log.error("Error de base de datos: %r", e)
+    st.error("No se pudo completar la operación. Intente de nuevo; si sigue fallando, avise al administrador.")
+    if st.session_state.get("rol") == "admin":
+        st.caption(f"Detalle técnico (solo administrador): {e}")
 
 
 # =========================================================
@@ -186,6 +202,22 @@ if "autenticado" not in st.session_state:
     st.session_state["rol"] = "asociado"
 if "pantalla" not in st.session_state:
     st.session_state["pantalla"] = "dashboard"
+
+# Cierre automático por inactividad
+if st.session_state["autenticado"]:
+    ahora = time.time()
+    ultima = st.session_state.get("ultima_actividad", ahora)
+    if ahora - ultima > MINUTOS_INACTIVIDAD * 60:
+        st.session_state["autenticado"] = False
+        st.session_state["usuario"] = ""
+        st.session_state["nombre"] = ""
+        st.session_state["rol"] = "asociado"
+        st.session_state["pantalla"] = "dashboard"
+        st.session_state["aviso_sesion"] = f"Su sesión se cerró por {MINUTOS_INACTIVIDAD} minutos de inactividad. Ingrese de nuevo."
+    else:
+        st.session_state["ultima_actividad"] = ahora
+if "aviso_sesion" in st.session_state:
+    st.info(st.session_state.pop("aviso_sesion"))
 
 # =========================================================
 # LOGIN
@@ -209,21 +241,29 @@ if not st.session_state["autenticado"]:
                 if not user_input or not pass_input:
                     st.warning("Por favor ingrese usuario y contraseña.")
                 else:
+                    limitador = get_limitador()
+                    espera = limitador.segundos_bloqueado(user_input)
                     entrar = None
-                    try:
-                        with st.spinner("Verificando credenciales..."):
-                            u = db.get_usuario(user_input)
-                        if u and verificar_password(pass_input, u["contrasena"]):
-                            entrar = u
-                        else:
-                            st.error("Usuario o contraseña incorrectos.")
-                    except Exception as e:
-                        mensaje_db_error(e)
+                    if espera:
+                        st.error(f"Demasiados intentos fallidos. Espere {espera // 60 + 1} minuto(s) e intente de nuevo.")
+                    else:
+                        try:
+                            with st.spinner("Verificando credenciales..."):
+                                u = db.get_usuario(user_input)
+                            if u and verificar_password(pass_input, u["contrasena"]):
+                                entrar = u
+                                limitador.limpiar(user_input)
+                            else:
+                                limitador.registrar_fallo(user_input)
+                                st.error("Usuario o contraseña incorrectos.")
+                        except Exception as e:
+                            mensaje_db_error(e)
                     if entrar:
                         st.session_state["autenticado"] = True
                         st.session_state["usuario"] = entrar["usuario"]
                         st.session_state["nombre"] = entrar["nombre"] or entrar["usuario"]
                         st.session_state["rol"] = entrar["rol"]
+                        st.session_state["ultima_actividad"] = time.time()
                         st.rerun()
 
 # =========================================================
@@ -265,12 +305,23 @@ else:
                 if archivo.size > TAMANO_MAX_FOTO:
                     st.error("La foto supera 2 MB. Elija una imagen más pequeña.")
                 else:
-                    try:
-                        datos = base64.b64encode(archivo.getvalue()).decode()
-                        db.guardar_foto(st.session_state["usuario"], f"data:{archivo.type};base64,{datos}")
-                        foto_guardada = True
-                    except Exception as e:
-                        mensaje_db_error(e)
+                    contenido = archivo.getvalue()
+                    # Se revisa el contenido real del archivo, no solo la extensión que dice el navegador.
+                    if contenido.startswith(b"\x89PNG\r\n\x1a\n"):
+                        mime = "image/png"
+                    elif contenido.startswith(b"\xff\xd8\xff"):
+                        mime = "image/jpeg"
+                    else:
+                        mime = None
+                    if mime is None:
+                        st.error("El archivo no es una imagen JPG o PNG válida.")
+                    else:
+                        try:
+                            datos = base64.b64encode(contenido).decode()
+                            db.guardar_foto(st.session_state["usuario"], f"data:{mime};base64,{datos}")
+                            foto_guardada = True
+                        except Exception as e:
+                            mensaje_db_error(e)
             foto_quitada = False
             if col_q.button("🗑️ Quitar", key="btn_quitar_foto", use_container_width=True,
                             disabled=not foto_actual):
@@ -657,6 +708,8 @@ else:
                     if btn_crear_u:
                         if not (new_user and new_pass and new_nombre):
                             st.warning("Por favor complete todos los campos.")
+                        elif not clave_es_valida(new_pass):
+                            st.warning("La contraseña debe tener al menos 8 caracteres.")
                         else:
                             try:
                                 db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol)
@@ -694,8 +747,8 @@ else:
                         error = None
                         if not nuevo_nombre:
                             error = "El nombre no puede quedar vacío."
-                        elif nueva_clave and len(nueva_clave) < 6:
-                            error = "La contraseña debe tener al menos 6 caracteres."
+                        elif nueva_clave and not clave_es_valida(nueva_clave):
+                            error = "La contraseña debe tener al menos 8 caracteres."
                         elif sel == st.session_state["usuario"] and nuevo_rol != "admin":
                             error = "No puedes quitarte a ti mismo el rol de administrador."
 
