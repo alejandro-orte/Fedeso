@@ -87,6 +87,22 @@ def actualizar_usuario(usuario: str, nombre: str, rol: str, contrasena_hash=None
                 (nombre, rol, usuario))
 
 
+def eliminar_usuario(usuario: str) -> bool:
+    """Borra el usuario y, en cascada, su préstamo, cuotas, comprobantes y solicitudes."""
+    with _pool().connection() as conn:
+        row = conn.execute("SELECT rol FROM usuarios WHERE usuario = %s", (usuario,)).fetchone()
+        if not row:
+            return False
+        if row["rol"] == "admin":
+            otros_admins = conn.execute(
+                "SELECT count(*) AS n FROM usuarios WHERE rol = 'admin' AND usuario <> %s", (usuario,)
+            ).fetchone()["n"]
+            if otros_admins == 0:
+                raise ValueError("No se puede eliminar al último administrador del sistema.")
+        conn.execute("DELETE FROM usuarios WHERE usuario = %s", (usuario,))
+        return True
+
+
 # ---------- préstamos y cuotas ----------
 def get_prestamo(usuario: str):
     with _pool().connection() as conn:
@@ -162,23 +178,48 @@ def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float,
 _FECHA_LOCAL = "to_char(fecha_subida AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha"
 
 
-def insertar_comprobante(usuario: str, nombre: str, mes_cuota: str, observaciones: str) -> bool:
-    """Crea la notificación. Devuelve False si ya hay una pendiente para esa cuota (evita duplicados)."""
+def _numero_cuota(mes_cuota: str):
+    """Extrae el número de 'Cuota #N ...'. Devuelve None si el texto no lo trae."""
+    m = re.search(r"Cuota #(\d+)", mes_cuota or "")
+    return int(m.group(1)) if m else None
+
+
+def insertar_comprobante(usuario: str, nombre: str, mes_cuota: str, observaciones: str) -> str:
+    """Crea la notificación.
+
+    Devuelve:
+      'creado'               -> se guardó
+      'pendiente_existente'  -> ya hay una notificación pendiente para esa cuota (evita duplicados)
+      'cuota_pagada'         -> la cuota ya está pagada
+    """
+    n = _numero_cuota(mes_cuota)
     with _pool().connection() as conn:
         # Bloqueo por asociado: dos clics seguidos se procesan uno después del otro.
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (usuario,))
-        existe = conn.execute(
-            "SELECT 1 FROM comprobantes WHERE usuario = %s AND mes_cuota = %s AND estado = 'Pendiente' LIMIT 1",
-            (usuario, mes_cuota),
-        ).fetchone()
+        if n is not None:
+            pagada = conn.execute(
+                "SELECT 1 FROM cuotas WHERE usuario = %s AND cuota_num = %s AND lower(estado) IN ('pagado', 'pagada')",
+                (usuario, n),
+            ).fetchone()
+            if pagada:
+                return "cuota_pagada"
+            existe = conn.execute(
+                "SELECT 1 FROM comprobantes WHERE usuario = %s AND estado = 'Pendiente' AND mes_cuota LIKE %s LIMIT 1",
+                (usuario, f"Cuota #{n} %"),
+            ).fetchone()
+        else:
+            existe = conn.execute(
+                "SELECT 1 FROM comprobantes WHERE usuario = %s AND estado = 'Pendiente' AND mes_cuota = %s LIMIT 1",
+                (usuario, mes_cuota),
+            ).fetchone()
         if existe:
-            return False
+            return "pendiente_existente"
         conn.execute(
             "INSERT INTO comprobantes (usuario, nombre, mes_cuota, nombre_archivo, tipo_archivo, "
             "archivo_b64, observaciones, estado) VALUES (%s, %s, %s, 'Sin comprobante', 'text/plain', '', %s, 'Pendiente')",
             (usuario, nombre, mes_cuota, observaciones),
         )
-        return True
+        return "creado"
 
 
 def listar_comprobantes(estado: str):
@@ -199,21 +240,20 @@ def aprobar_comprobante(comprobante_id: int) -> bool:
         if not fila:
             return False
         conn.execute("UPDATE comprobantes SET estado = 'Aprobado' WHERE id = %s", (comprobante_id,))
-        m = re.search(r"Cuota #(\d+)", fila["mes_cuota"] or "")
-        if m:
+        n = _numero_cuota(fila["mes_cuota"])
+        if n is not None:
             conn.execute(
                 "UPDATE cuotas SET estado = 'Pagado' WHERE usuario = %s AND cuota_num = %s",
-                (fila["usuario"], int(m.group(1))),
+                (fila["usuario"], n),
             )
     return True
 
 
 def _liberar_cuota(conn, usuario: str, mes_cuota: str):
     """Si la cuota ya no tiene ningún pago aprobado, vuelve a quedar pendiente."""
-    m = re.search(r"Cuota #(\d+)", mes_cuota or "")
-    if not m:
+    n = _numero_cuota(mes_cuota)
+    if n is None:
         return
-    n = int(m.group(1))
     otro = conn.execute(
         "SELECT 1 FROM comprobantes WHERE usuario = %s AND estado = 'Aprobado' AND mes_cuota LIKE %s LIMIT 1",
         (usuario, f"Cuota #{n} %"),
@@ -257,11 +297,14 @@ def insertar_solicitud(usuario: str, nombre: str, linea: str, valor: float, nume
 
 def listar_solicitudes():
     with _pool().connection() as conn:
-        return conn.execute(
+        filas = conn.execute(
             f"SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, "
             f"to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado "
             "FROM solicitudes ORDER BY fecha_solicitud DESC"
         ).fetchall()
+    for f in filas:
+        f["valor_solicitado"] = _f(f["valor_solicitado"])
+    return filas
 
 
 def actualizar_solicitud(solicitud_id: int, estado: str):

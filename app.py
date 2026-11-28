@@ -430,10 +430,12 @@ else:
                         )
                 except Exception as e:
                     mensaje_db_error(e)
-                if resultado is True:
+                if resultado == "creado":
                     st.success("✅ ¡Notificación de pago enviada correctamente! El administrador la verificará y actualizará la cuota.")
-                elif resultado is False:
+                elif resultado == "pendiente_existente":
                     st.warning("Ya tiene una notificación pendiente para esta cuota. Espere a que el administrador la verifique; no es necesario enviarla de nuevo.")
+                elif resultado == "cuota_pagada":
+                    st.warning("Esta cuota ya aparece como pagada. Si cree que es un error, comuníquese con el administrador.")
 
     # -----------------------------------------------------
     # 3. SIMULADOR
@@ -854,6 +856,8 @@ else:
         # ---- Editar usuarios ----
         with tab_editar:
             st.subheader("✏️ Editar Usuario (nombre, rol o contraseña)")
+            if "msg_admin" in st.session_state:
+                st.success(st.session_state.pop("msg_admin"))
             try:
                 todos = db.listar_usuarios()
             except Exception as e:
@@ -901,3 +905,30 @@ else:
                         if sel == st.session_state["usuario"]:
                             st.session_state["nombre"] = nuevo_nombre
                         st.rerun()
+
+                st.divider()
+                st.markdown("#### 🗑️ Eliminar usuario")
+                if sel == st.session_state["usuario"]:
+                    st.info("No puedes eliminar tu propio usuario mientras estás conectado.")
+                else:
+                    st.warning(
+                        f"Se borrarán **{etiquetas[sel]}** y todos sus datos: préstamo, cuotas, "
+                        "comprobantes y solicitudes. Esta acción no se puede deshacer."
+                    )
+                    confirmar_borrado = st.checkbox(
+                        "Entiendo que se borrarán todos los datos de este usuario",
+                        key=f"confirmar_borrar_{sel}")
+                    if st.button("🗑️ Eliminar usuario", type="primary", disabled=not confirmar_borrado,
+                                 key=f"btn_borrar_{sel}"):
+                        eliminado = False
+                        try:
+                            eliminado = db.eliminar_usuario(sel)
+                            if not eliminado:
+                                st.error("El usuario ya no existe.")
+                        except ValueError as e:
+                            st.error(str(e))
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if eliminado:
+                            st.session_state["msg_admin"] = f"Usuario {sel} eliminado."
+                            st.rerun()
