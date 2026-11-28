@@ -421,15 +421,19 @@ else:
             submit_comp = st.form_submit_button("📩 Confirmar y Notificar Pago al Administrador", use_container_width=True)
 
             if submit_comp:
+                resultado = None
                 try:
                     with st.spinner("Enviando notificación al administrador..."):
-                        db.insertar_comprobante(
+                        resultado = db.insertar_comprobante(
                             usuario, st.session_state["nombre"], cuota_seleccionada,
                             comentarios if comentarios else "Notificación rápida",
                         )
-                    st.success("✅ ¡Notificación de pago enviada correctamente! El administrador la verificará y actualizará la cuota.")
                 except Exception as e:
                     mensaje_db_error(e)
+                if resultado is True:
+                    st.success("✅ ¡Notificación de pago enviada correctamente! El administrador la verificará y actualizará la cuota.")
+                elif resultado is False:
+                    st.warning("Ya tiene una notificación pendiente para esta cuota. Espere a que el administrador la verifique; no es necesario enviarla de nuevo.")
 
     # -----------------------------------------------------
     # 3. SIMULADOR
@@ -731,6 +735,14 @@ else:
                             mensaje_db_error(e)
                         if aprobado:
                             st.rerun()
+                    if st.button("🗑️ Eliminar notificación", key=f"del_{c['id']}", use_container_width=True):
+                        borrado = False
+                        try:
+                            borrado = db.eliminar_comprobante(c["id"])
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if borrado:
+                            st.rerun()
 
             st.markdown("<br><hr>", unsafe_allow_html=True)
             st.markdown("<h3 style='color: #1e3a8a;'>📁 Historial de Pagos Confirmados</h3>", unsafe_allow_html=True)
@@ -765,6 +777,29 @@ else:
                             "fecha": "Fecha Notificación", "estado": "Estado"}),
                         use_container_width=True, hide_index=True, height=250,
                     )
+
+                    st.markdown("#### ⚠️ Corregir un pago confirmado")
+                    ids_hist = [int(x) for x in confirmados["id"].tolist()]
+                    etiqueta_hist = {
+                        int(r["id"]): f"#{int(r['id'])} — {r['nombre']} — {r['mes_cuota']} — {r['fecha']}"
+                        for _, r in confirmados.iterrows()
+                    }
+                    corr_id = st.selectbox("Seleccione el pago a corregir:", ids_hist,
+                                           format_func=lambda k: etiqueta_hist[k], key="corr_sel")
+                    confirmar = st.checkbox("Confirmo que quiero corregir este registro", key="corr_conf")
+                    col_rev, col_del = st.columns(2)
+                    with col_rev:
+                        btn_rev = st.button("↩️ Revertir a pendiente", disabled=not confirmar, use_container_width=True)
+                    with col_del:
+                        btn_del = st.button("🗑️ Eliminar registro", disabled=not confirmar, use_container_width=True)
+                    if btn_rev or btn_del:
+                        hecho = False
+                        try:
+                            hecho = db.revertir_comprobante(int(corr_id)) if btn_rev else db.eliminar_comprobante(int(corr_id))
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if hecho:
+                            st.rerun()
 
         # ---- Solicitudes ----
         with tab_solic:

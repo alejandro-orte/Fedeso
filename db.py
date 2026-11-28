@@ -162,13 +162,23 @@ def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float,
 _FECHA_LOCAL = "to_char(fecha_subida AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha"
 
 
-def insertar_comprobante(usuario: str, nombre: str, mes_cuota: str, observaciones: str):
+def insertar_comprobante(usuario: str, nombre: str, mes_cuota: str, observaciones: str) -> bool:
+    """Crea la notificación. Devuelve False si ya hay una pendiente para esa cuota (evita duplicados)."""
     with _pool().connection() as conn:
+        # Bloqueo por asociado: dos clics seguidos se procesan uno después del otro.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (usuario,))
+        existe = conn.execute(
+            "SELECT 1 FROM comprobantes WHERE usuario = %s AND mes_cuota = %s AND estado = 'Pendiente' LIMIT 1",
+            (usuario, mes_cuota),
+        ).fetchone()
+        if existe:
+            return False
         conn.execute(
             "INSERT INTO comprobantes (usuario, nombre, mes_cuota, nombre_archivo, tipo_archivo, "
             "archivo_b64, observaciones, estado) VALUES (%s, %s, %s, 'Sin comprobante', 'text/plain', '', %s, 'Pendiente')",
             (usuario, nombre, mes_cuota, observaciones),
         )
+        return True
 
 
 def listar_comprobantes(estado: str):
@@ -195,6 +205,43 @@ def aprobar_comprobante(comprobante_id: int) -> bool:
                 "UPDATE cuotas SET estado = 'Pagado' WHERE usuario = %s AND cuota_num = %s",
                 (fila["usuario"], int(m.group(1))),
             )
+    return True
+
+
+def _liberar_cuota(conn, usuario: str, mes_cuota: str):
+    """Si la cuota ya no tiene ningún pago aprobado, vuelve a quedar pendiente."""
+    m = re.search(r"Cuota #(\d+)", mes_cuota or "")
+    if not m:
+        return
+    n = int(m.group(1))
+    otro = conn.execute(
+        "SELECT 1 FROM comprobantes WHERE usuario = %s AND estado = 'Aprobado' AND mes_cuota LIKE %s LIMIT 1",
+        (usuario, f"Cuota #{n} %"),
+    ).fetchone()
+    if not otro:
+        conn.execute("UPDATE cuotas SET estado = 'Pendiente' WHERE usuario = %s AND cuota_num = %s", (usuario, n))
+
+
+def revertir_comprobante(comprobante_id: int) -> bool:
+    """Pasa un pago aprobado a pendiente y libera la cuota."""
+    with _pool().connection() as conn:
+        f = conn.execute("SELECT usuario, mes_cuota, estado FROM comprobantes WHERE id = %s", (comprobante_id,)).fetchone()
+        if not f or f["estado"] != "Aprobado":
+            return False
+        conn.execute("UPDATE comprobantes SET estado = 'Pendiente' WHERE id = %s", (comprobante_id,))
+        _liberar_cuota(conn, f["usuario"], f["mes_cuota"])
+    return True
+
+
+def eliminar_comprobante(comprobante_id: int) -> bool:
+    """Elimina una notificación. Si era un pago aprobado, libera la cuota."""
+    with _pool().connection() as conn:
+        f = conn.execute("SELECT usuario, mes_cuota, estado FROM comprobantes WHERE id = %s", (comprobante_id,)).fetchone()
+        if not f:
+            return False
+        conn.execute("DELETE FROM comprobantes WHERE id = %s", (comprobante_id,))
+        if f["estado"] == "Aprobado":
+            _liberar_cuota(conn, f["usuario"], f["mes_cuota"])
     return True
 
 
