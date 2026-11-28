@@ -574,40 +574,121 @@ else:
     elif st.session_state["pantalla"] == "admin" and st.session_state["rol"] == "admin":
         st.markdown('<h3 style="color:#1e3a8a; margin-bottom: 20px;">🛠️ Panel de Administración FEDESO</h3>', unsafe_allow_html=True)
 
-        tab_user, tab_prestamo, tab_cuota, tab_verif, tab_solic, tab_resumen, tab_editar = st.tabs([
-            "👤 Crear Usuario",
-            "💵 Registrar Préstamo",
-            "📅 Registrar Pago / Cuota",
-            "📩 Verificar Notificaciones",
+        tab_user, tab_prestamo, tab_cuota, tab_verif, tab_solic, tab_resumen = st.tabs([
+            "👤 Usuarios",
+            "💵 Préstamo",
+            "📅 Pago / Cuota",
+            "📩 Notificaciones",
             "📝 Solicitudes",
-            "📈 Resumen del Fondo",
-            "✏️ Editar Usuarios",
+            "📈 Resumen",
         ])
 
-        # ---- Crear usuario ----
+        # ---- Usuarios: crear o editar/eliminar ----
         with tab_user:
-            st.subheader("Registrar Nuevo Usuario")
-            with st.form("form_crear_usuario"):
-                col1, col2 = st.columns(2)
-                with col1:
-                    new_user = st.text_input("Usuario (Cédula o ID)").strip().lower()
-                    new_nombre = st.text_input("Nombre Completo").strip()
-                with col2:
-                    new_pass = st.text_input("Contraseña").strip()
-                    new_rol = st.selectbox("Rol", ["asociado", "admin"])
-                btn_crear_u = st.form_submit_button("Guardar Usuario", use_container_width=True)
+            modo_usuarios = st.radio("¿Qué desea hacer?", ["Crear usuario", "Editar o eliminar usuario"],
+                                     horizontal=True, key="modo_usuarios")
+            if modo_usuarios == "Crear usuario":
+                st.subheader("Registrar Nuevo Usuario")
+                with st.form("form_crear_usuario"):
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        new_user = st.text_input("Usuario (Cédula o ID)").strip().lower()
+                        new_nombre = st.text_input("Nombre Completo").strip()
+                    with col2:
+                        new_pass = st.text_input("Contraseña").strip()
+                        new_rol = st.selectbox("Rol", ["asociado", "admin"])
+                    btn_crear_u = st.form_submit_button("Guardar Usuario", use_container_width=True)
 
-                if btn_crear_u:
-                    if not (new_user and new_pass and new_nombre):
-                        st.warning("Por favor complete todos los campos.")
+                    if btn_crear_u:
+                        if not (new_user and new_pass and new_nombre):
+                            st.warning("Por favor complete todos los campos.")
+                        else:
+                            try:
+                                db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol)
+                                st.success(f"✅ Usuario **{new_user}** registrado con éxito.")
+                            except ValueError as e:
+                                st.error(str(e))
+                            except Exception as e:
+                                mensaje_db_error(e)
+            else:
+                st.subheader("✏️ Editar Usuario (nombre, rol o contraseña)")
+                if "msg_admin" in st.session_state:
+                    st.success(st.session_state.pop("msg_admin"))
+                try:
+                    todos = db.listar_usuarios()
+                except Exception as e:
+                    mensaje_db_error(e)
+                    todos = []
+
+                if todos:
+                    etiquetas = {u["usuario"]: f"{u['nombre'] or u['usuario']} ({u['usuario']})" for u in todos}
+                    sel = st.selectbox("Seleccione el usuario:", list(etiquetas.keys()),
+                                       format_func=lambda k: etiquetas[k], key="edit_user_sel")
+                    actual = next(u for u in todos if u["usuario"] == sel)
+                    roles = ["asociado", "admin"]
+
+                    with st.form(f"form_editar_usuario_{sel}"):
+                        nuevo_nombre = st.text_input("Nombre", value=actual["nombre"] or "").strip()
+                        nuevo_rol = st.selectbox("Rol", roles,
+                                                 index=roles.index(actual["rol"]) if actual["rol"] in roles else 0)
+                        nueva_clave = st.text_input("Nueva contraseña (déjela vacía para no cambiarla)",
+                                                    type="password").strip()
+                        guardar = st.form_submit_button("💾 Guardar cambios", use_container_width=True)
+
+                    if guardar:
+                        error = None
+                        if not nuevo_nombre:
+                            error = "El nombre no puede quedar vacío."
+                        elif nueva_clave and len(nueva_clave) < 6:
+                            error = "La contraseña debe tener al menos 6 caracteres."
+                        elif sel == st.session_state["usuario"] and nuevo_rol != "admin":
+                            error = "No puedes quitarte a ti mismo el rol de administrador."
+
+                        guardado = False
+                        if error:
+                            st.error(error)
+                        else:
+                            try:
+                                db.actualizar_usuario(sel, nuevo_nombre, nuevo_rol,
+                                                      hash_password(nueva_clave) if nueva_clave else None)
+                                guardado = True
+                            except ValueError as e:
+                                st.error(str(e))
+                            except Exception as e:
+                                mensaje_db_error(e)
+
+                        if guardado:
+                            if sel == st.session_state["usuario"]:
+                                st.session_state["nombre"] = nuevo_nombre
+                            st.rerun()
+
+                    st.divider()
+                    st.markdown("#### 🗑️ Eliminar usuario")
+                    if sel == st.session_state["usuario"]:
+                        st.info("No puedes eliminar tu propio usuario mientras estás conectado.")
                     else:
-                        try:
-                            db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol)
-                            st.success(f"✅ Usuario **{new_user}** registrado con éxito.")
-                        except ValueError as e:
-                            st.error(str(e))
-                        except Exception as e:
-                            mensaje_db_error(e)
+                        st.warning(
+                            f"Se borrarán **{etiquetas[sel]}** y todos sus datos: préstamo, cuotas, "
+                            "comprobantes y solicitudes. Esta acción no se puede deshacer."
+                        )
+                        confirmar_borrado = st.checkbox(
+                            "Entiendo que se borrarán todos los datos de este usuario",
+                            key=f"confirmar_borrar_{sel}")
+                        if st.button("🗑️ Eliminar usuario", type="primary", disabled=not confirmar_borrado,
+                                     key=f"btn_borrar_{sel}"):
+                            eliminado = False
+                            try:
+                                eliminado = db.eliminar_usuario(sel)
+                                if not eliminado:
+                                    st.error("El usuario ya no existe.")
+                            except ValueError as e:
+                                st.error(str(e))
+                            except Exception as e:
+                                mensaje_db_error(e)
+                            if eliminado:
+                                st.session_state["msg_admin"] = f"Usuario {sel} eliminado."
+                                st.rerun()
+
 
         # ---- Registrar préstamo ----
         with tab_prestamo:
@@ -852,83 +933,3 @@ else:
                 st.caption(f"Comprobantes pendientes de verificar: {r['comprobantes_pendientes']}")
             except Exception as e:
                 mensaje_db_error(e)
-
-        # ---- Editar usuarios ----
-        with tab_editar:
-            st.subheader("✏️ Editar Usuario (nombre, rol o contraseña)")
-            if "msg_admin" in st.session_state:
-                st.success(st.session_state.pop("msg_admin"))
-            try:
-                todos = db.listar_usuarios()
-            except Exception as e:
-                mensaje_db_error(e)
-                todos = []
-
-            if todos:
-                etiquetas = {u["usuario"]: f"{u['nombre'] or u['usuario']} ({u['usuario']})" for u in todos}
-                sel = st.selectbox("Seleccione el usuario:", list(etiquetas.keys()),
-                                   format_func=lambda k: etiquetas[k], key="edit_user_sel")
-                actual = next(u for u in todos if u["usuario"] == sel)
-                roles = ["asociado", "admin"]
-
-                with st.form(f"form_editar_usuario_{sel}"):
-                    nuevo_nombre = st.text_input("Nombre", value=actual["nombre"] or "").strip()
-                    nuevo_rol = st.selectbox("Rol", roles,
-                                             index=roles.index(actual["rol"]) if actual["rol"] in roles else 0)
-                    nueva_clave = st.text_input("Nueva contraseña (déjela vacía para no cambiarla)",
-                                                type="password").strip()
-                    guardar = st.form_submit_button("💾 Guardar cambios", use_container_width=True)
-
-                if guardar:
-                    error = None
-                    if not nuevo_nombre:
-                        error = "El nombre no puede quedar vacío."
-                    elif nueva_clave and len(nueva_clave) < 6:
-                        error = "La contraseña debe tener al menos 6 caracteres."
-                    elif sel == st.session_state["usuario"] and nuevo_rol != "admin":
-                        error = "No puedes quitarte a ti mismo el rol de administrador."
-
-                    guardado = False
-                    if error:
-                        st.error(error)
-                    else:
-                        try:
-                            db.actualizar_usuario(sel, nuevo_nombre, nuevo_rol,
-                                                  hash_password(nueva_clave) if nueva_clave else None)
-                            guardado = True
-                        except ValueError as e:
-                            st.error(str(e))
-                        except Exception as e:
-                            mensaje_db_error(e)
-
-                    if guardado:
-                        if sel == st.session_state["usuario"]:
-                            st.session_state["nombre"] = nuevo_nombre
-                        st.rerun()
-
-                st.divider()
-                st.markdown("#### 🗑️ Eliminar usuario")
-                if sel == st.session_state["usuario"]:
-                    st.info("No puedes eliminar tu propio usuario mientras estás conectado.")
-                else:
-                    st.warning(
-                        f"Se borrarán **{etiquetas[sel]}** y todos sus datos: préstamo, cuotas, "
-                        "comprobantes y solicitudes. Esta acción no se puede deshacer."
-                    )
-                    confirmar_borrado = st.checkbox(
-                        "Entiendo que se borrarán todos los datos de este usuario",
-                        key=f"confirmar_borrar_{sel}")
-                    if st.button("🗑️ Eliminar usuario", type="primary", disabled=not confirmar_borrado,
-                                 key=f"btn_borrar_{sel}"):
-                        eliminado = False
-                        try:
-                            eliminado = db.eliminar_usuario(sel)
-                            if not eliminado:
-                                st.error("El usuario ya no existe.")
-                        except ValueError as e:
-                            st.error(str(e))
-                        except Exception as e:
-                            mensaje_db_error(e)
-                        if eliminado:
-                            st.session_state["msg_admin"] = f"Usuario {sel} eliminado."
-                            st.rerun()
