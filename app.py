@@ -1402,7 +1402,12 @@ else:
 
                 with st.expander("🗑️ Borrar una solicitud"):
                     st.caption("Use esta opción para borrar una solicitud registrada por error. Una solicitud aprobada no se puede borrar.")
-                    sol_borrar = st.selectbox("Solicitud a borrar (ID)", solicitudes["id"].tolist(), key="sol_borrar_id")
+                    textos_sol = {
+                        int(r["id"]): f"{int(r['id'])} · {r['nombre']} · {r['linea_credito']} · "
+                                      f"{dinero(r['valor_solicitado'])} · {r['estado']}"
+                        for _, r in solicitudes.iterrows()}
+                    sol_borrar = st.selectbox("Solicitud a borrar", list(textos_sol.keys()),
+                                              format_func=lambda i: textos_sol[i], key="sol_borrar_id")
                     confirmar_sol = st.checkbox("Confirmo que quiero borrar esta solicitud", key="sol_borrar_ok")
                     if st.button("Borrar solicitud", key="btn_borrar_sol", disabled=not confirmar_sol):
                         borrado_sol = False
