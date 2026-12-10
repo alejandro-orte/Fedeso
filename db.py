@@ -36,6 +36,7 @@ def _pool():
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS codeudor text NOT NULL DEFAULT ''")
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS ahorro numeric(16,2) NOT NULL DEFAULT 0")
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS saldo_cancelar numeric(16,2) NOT NULL DEFAULT 0")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS recibido_en timestamptz")
         # Libro del fondo: el Excel guardado en la app (solo lo ve el administrador).
         prueba.execute('''CREATE TABLE IF NOT EXISTS libro_fondo (
             id integer PRIMARY KEY, nombre text NOT NULL, contenido text NOT NULL,
@@ -381,7 +382,8 @@ def resumen_creditos():
 
 
 def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
-    """Aprueba un retanqueo: cancela el crédito vigente y crea el nuevo por el valor solicitado.
+    """Activa un retanqueo ya aprobado por el administrador, cuando el asociado confirma que recibió el dinero.
+    Cancela el crédito vigente y crea el nuevo por el valor solicitado.
 
     - El plazo es el de la solicitud; la tasa es la que se maneja en el fondo.
     - El saldo del crédito viejo se cancela; la diferencia (excedente) se le entrega al asociado.
@@ -390,15 +392,17 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
     """
     with _pool().connection() as conn:
         sol = conn.execute(
-            "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado "
+            "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado, recibido_en AS recibido "
             "FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
         ).fetchone()
         if not sol:
             raise ValueError("La solicitud no existe.")
         if sol["linea_credito"] != "Retanqueo":
             raise ValueError("Esta solicitud no es un retanqueo.")
-        if sol["estado"] == "Aprobado":
-            raise ValueError("Esta solicitud ya fue aprobada.")
+        if sol["estado"] != "Aprobado":
+            raise ValueError("La solicitud debe estar aprobada por el administrador antes de activarla.")
+        if sol["recibido"] is not None:
+            raise ValueError("Esta solicitud ya fue activada.")
         usuario = sol["usuario"]
         valor = _f(sol["valor_solicitado"])
         plazo = int(sol["numero_cuotas"])
@@ -443,7 +447,7 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
                 (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
                 for r in plan
             ])
-        conn.execute("UPDATE solicitudes SET estado = 'Aprobado' WHERE id = %s", (solicitud_id,))
+        conn.execute("UPDATE solicitudes SET recibido_en = now() WHERE id = %s", (solicitud_id,))
     return {"usuario": usuario, "saldo_cancelado": saldo, "excedente": valor - saldo,
             "nuevo_monto": valor, "plazo": plazo, "cuota": cuota}
 
@@ -598,7 +602,8 @@ def listar_solicitudes():
         filas = conn.execute(
             "SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, codeudor, "
             "ahorro, saldo_cancelar, "
-            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado "
+            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado, "
+            "to_char(recibido_en AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS recibido "
             "FROM solicitudes ORDER BY fecha_solicitud DESC"
         ).fetchall()
     for f in filas:
@@ -624,12 +629,34 @@ def eliminar_solicitud(solicitud_id: int):
         conn.execute("DELETE FROM solicitudes WHERE id = %s", (solicitud_id,))
 
 
+def confirmar_recepcion(solicitud_id: int, usuario: str):
+    """El asociado confirma que recibió el dinero de una solicitud aprobada.
+    Un retanqueo se activa aquí (cancela el crédito viejo y crea el nuevo).
+    Para Express y Ordinario queda registrada la confirmación; el préstamo se registra desde el administrador."""
+    with _pool().connection() as conn:
+        sol = conn.execute(
+            "SELECT usuario, linea_credito, estado, recibido_en FROM solicitudes WHERE id = %s",
+            (solicitud_id,)).fetchone()
+    if not sol or sol["usuario"] != usuario:
+        raise ValueError("La solicitud no existe.")
+    if sol["estado"] != "Aprobado":
+        raise ValueError("Esta solicitud todavía no está aprobada.")
+    if sol["recibido_en"] is not None:
+        raise ValueError("Ya confirmó la recepción de esta solicitud.")
+    if sol["linea_credito"] == "Retanqueo":
+        return aprobar_retanqueo(solicitud_id, L.TASA_MENSUAL_DEFAULT)
+    with _pool().connection() as conn:
+        conn.execute("UPDATE solicitudes SET recibido_en = now() WHERE id = %s", (solicitud_id,))
+    return None
+
+
 def solicitudes_de_usuario(usuario: str):
     """Solicitudes de crédito de un asociado, con su estado."""
     with _pool().connection() as conn:
         filas = conn.execute(
-            "SELECT linea_credito, valor_solicitado, numero_cuotas, "
-            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS fecha, estado "
+            "SELECT id, linea_credito, valor_solicitado, numero_cuotas, "
+            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS fecha, estado, "
+            "to_char(recibido_en AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS recibido "
             "FROM solicitudes WHERE usuario = %s ORDER BY fecha_solicitud DESC",
             (usuario,),
         ).fetchall()

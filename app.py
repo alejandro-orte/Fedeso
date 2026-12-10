@@ -613,13 +613,21 @@ else:
         except Exception as e:
             mensaje_db_error(e)
             solicitudes_mias = []
+        if "msg_recibi" in st.session_state:
+            st.success(st.session_state.pop("msg_recibi"))
         if solicitudes_mias:
+            def _estado_txt(s_):
+                if s_["estado"] == "Aprobado" and not s_["recibido"]:
+                    return "Aprobado · falta confirmar que recibió el dinero"
+                if s_["estado"] == "Aprobado":
+                    return "Aprobado y recibido"
+                return s_["estado"]
             filas_sol = "".join(
                 f"<tr><td style='padding:8px;'>{s_['fecha']}</td>"
                 f"<td style='padding:8px;'>{s_['linea_credito']}</td>"
                 f"<td style='padding:8px; text-align:right;'>{dinero(s_['valor_solicitado'])}</td>"
                 f"<td style='padding:8px; text-align:center;'>{s_['numero_cuotas']}</td>"
-                f"<td style='padding:8px;'><strong>{s_['estado']}</strong></td></tr>"
+                f"<td style='padding:8px;'><strong>{_estado_txt(s_)}</strong></td></tr>"
                 for s_ in solicitudes_mias)
             st.markdown(f"""
             <div class="card">
@@ -635,6 +643,24 @@ else:
                 </table>
             </div>
             """, unsafe_allow_html=True)
+
+        por_confirmar = [s_ for s_ in solicitudes_mias if s_["estado"] == "Aprobado" and not s_["recibido"]]
+        confirmo_ok = False
+        for s_ in por_confirmar:
+            st.warning(f"Su solicitud de {s_['linea_credito']} por {dinero(s_['valor_solicitado'])} fue aprobada. "
+                       "Cuando reciba el dinero, confirme aquí.")
+            if st.button("✅ Ya recibí el dinero", key=f"btn_recibi_{s_['id']}", type="primary"):
+                try:
+                    db.confirmar_recepcion(int(s_["id"]), usuario)
+                    st.session_state["msg_recibi"] = "Recepción confirmada. Su crédito ya quedó actualizado."
+                    confirmo_ok = True
+                except ValueError as e:
+                    st.error(str(e))
+                except Exception as e:
+                    mensaje_db_error(e)
+                break
+        if confirmo_ok:
+            st.rerun()
 
         try:
             with st.spinner("Cargando tu información..."):
@@ -1333,7 +1359,7 @@ else:
                         "id": "ID", "usuario": "Cédula", "nombre": "Asociado", "linea_credito": "Línea",
                         "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "codeudor": "Codeudor",
                         "ahorro": "Ahorro", "saldo_cancelar": "Saldo a cancelar", "excedente": "Excedente a entregar",
-                        "fecha": "Fecha", "estado": "Estado"}).style.format(
+                        "fecha": "Fecha", "estado": "Estado", "recibido": "Recibido por el asociado"}).style.format(
                         {"Valor": "${:,.0f}", "Ahorro": "${:,.0f}", "Saldo a cancelar": "${:,.0f}",
                          "Excedente a entregar": "${:,.0f}"}),
                     use_container_width=True, hide_index=True,
@@ -1353,16 +1379,17 @@ else:
                                     fila_sel["usuario"], fila_sel["codeudor"] or "")
                             if motivo_sel:
                                 raise ValueError(motivo_sel)
-                            if linea_sel == "Retanqueo" and nuevo_estado == "Aprobado":
-                                r = db.aprobar_retanqueo(int(sol_id), L.TASA_MENSUAL_DEFAULT)
+                            db.actualizar_solicitud(int(sol_id), nuevo_estado)
+                            if nuevo_estado == "Aprobado" and linea_sel == "Retanqueo":
                                 mensaje_sol = (
-                                    f"Retanqueo aprobado para {r['usuario']}: se canceló el saldo de "
-                                    f"{dinero(r['saldo_cancelado'])}. Excedente a entregar: {dinero(r['excedente'])}. "
-                                    f"Nuevo crédito: {dinero(r['nuevo_monto'])} a {r['plazo']} meses, "
-                                    f"cuota de {dinero(r['cuota'])}."
+                                    f"Retanqueo aprobado. Excedente a entregar al asociado: "
+                                    f"{dinero(fila_sel['valor_solicitado'] - fila_sel['saldo_cancelar'])}. "
+                                    "El crédito nuevo se activará cuando el asociado confirme que recibió el dinero."
                                 )
+                            elif nuevo_estado == "Aprobado":
+                                mensaje_sol = (f"Solicitud {sol_id} aprobada. Cuando el asociado confirme que recibió "
+                                               "el dinero, registre el préstamo en 💵 Préstamo.")
                             else:
-                                db.actualizar_solicitud(int(sol_id), nuevo_estado)
                                 mensaje_sol = f"Solicitud {sol_id} marcada como {nuevo_estado}."
                             actualizado = True
                         except ValueError as e:
