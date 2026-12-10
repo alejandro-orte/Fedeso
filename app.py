@@ -11,6 +11,7 @@ import streamlit as st
 import db
 import logica as L
 from correo import correo_valido, enviar_correo, smtp_configurado
+from libro import hoja_a_tabla, hojas_disponibles
 from seguridad import LimitadorIntentos, clave_es_valida, hash_password, verificar_password
 
 log = logging.getLogger("fedeso")
@@ -929,7 +930,7 @@ else:
             "📅 Pago / Cuota",
             "📩 Notificaciones",
             "📝 Solicitudes",
-            "📈 Resumen",
+            "📈 Fondo",
         ])
 
         # ---- Usuarios: crear o editar/eliminar ----
@@ -1307,45 +1308,108 @@ else:
 
         # ---- Resumen del fondo ----
         with tab_resumen:
-            st.subheader("📈 Resumen General y Balance del Fondo FEDESO")
+            vista_fondo = st.radio("Vista", ["Resumen general", "Libro del fondo"], horizontal=True, key="vista_fondo")
+            if vista_fondo == "Resumen general":
+                st.subheader("📈 Resumen General y Balance del Fondo FEDESO")
 
-            with st.expander("📥 Registrar aportes del mes"):
-                col_ap1, col_ap2 = st.columns(2)
-                anio_ap = int(col_ap1.number_input("Año", min_value=2022, max_value=2100,
-                                                   value=date.today().year, step=1, key="ap_anio"))
-                mes_ap = col_ap2.selectbox("Mes", list(range(1, 13)), index=date.today().month - 1,
-                                           format_func=lambda m: L.MESES_LARGOS[m - 1], key="ap_mes")
+                with st.expander("📥 Registrar aportes del mes"):
+                    col_ap1, col_ap2 = st.columns(2)
+                    anio_ap = int(col_ap1.number_input("Año", min_value=2022, max_value=2100,
+                                                       value=date.today().year, step=1, key="ap_anio"))
+                    mes_ap = col_ap2.selectbox("Mes", list(range(1, 13)), index=date.today().month - 1,
+                                               format_func=lambda m: L.MESES_LARGOS[m - 1], key="ap_mes")
+                    try:
+                        usuarios_ap = db.listar_usuarios()
+                        actuales_ap = db.aportes_del_mes(anio_ap, mes_ap)
+                    except Exception as e:
+                        mensaje_db_error(e)
+                        usuarios_ap, actuales_ap = [], {}
+                    if usuarios_ap:
+                        with st.form(f"form_aportes_{anio_ap}_{mes_ap}"):
+                            valores_ap = {}
+                            for u in usuarios_ap:
+                                valores_ap[u["usuario"]] = st.number_input(
+                                    f"{u['nombre'] or u['usuario']} ({u['usuario']})", min_value=0, step=10000,
+                                    value=int(actuales_ap.get(u["usuario"], 0)), format="%d",
+                                    key=f"ap_{u['usuario']}_{anio_ap}_{mes_ap}")
+                            if st.form_submit_button("💾 Guardar aportes del mes", use_container_width=True):
+                                try:
+                                    db.guardar_aportes_del_mes(anio_ap, mes_ap,
+                                                               {k: float(v) for k, v in valores_ap.items()})
+                                    st.success(f"Aportes de {L.MESES_LARGOS[mes_ap - 1]} {anio_ap} guardados.")
+                                except Exception as e:
+                                    mensaje_db_error(e)
                 try:
-                    usuarios_ap = db.listar_usuarios()
-                    actuales_ap = db.aportes_del_mes(anio_ap, mes_ap)
+                    r = db.resumen_fondo()
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Préstamos activos", r["prestamos"])
+                    c2.metric("Total prestado", dinero(r["total_prestado"]))
+                    c3.metric("Saldo por cobrar (aprox.)", dinero(r["saldo_por_cobrar"]))
+                    c4, c5, c6 = st.columns(3)
+                    c4.metric("Capital cobrado", dinero(r["capital_cobrado"]))
+                    c5.metric("Intereses cobrados", dinero(r["intereses_cobrados"]))
+                    c6.metric("Cuotas pagadas", r["cuotas_pagadas"])
+                    st.caption(f"Comprobantes pendientes de verificar: {r['comprobantes_pendientes']}")
                 except Exception as e:
                     mensaje_db_error(e)
-                    usuarios_ap, actuales_ap = [], {}
-                if usuarios_ap:
-                    with st.form(f"form_aportes_{anio_ap}_{mes_ap}"):
-                        valores_ap = {}
-                        for u in usuarios_ap:
-                            valores_ap[u["usuario"]] = st.number_input(
-                                f"{u['nombre'] or u['usuario']} ({u['usuario']})", min_value=0, step=10000,
-                                value=int(actuales_ap.get(u["usuario"], 0)), format="%d",
-                                key=f"ap_{u['usuario']}_{anio_ap}_{mes_ap}")
-                        if st.form_submit_button("💾 Guardar aportes del mes", use_container_width=True):
-                            try:
-                                db.guardar_aportes_del_mes(anio_ap, mes_ap,
-                                                           {k: float(v) for k, v in valores_ap.items()})
-                                st.success(f"Aportes de {L.MESES_LARGOS[mes_ap - 1]} {anio_ap} guardados.")
-                            except Exception as e:
-                                mensaje_db_error(e)
-            try:
-                r = db.resumen_fondo()
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Préstamos activos", r["prestamos"])
-                c2.metric("Total prestado", dinero(r["total_prestado"]))
-                c3.metric("Saldo por cobrar (aprox.)", dinero(r["saldo_por_cobrar"]))
-                c4, c5, c6 = st.columns(3)
-                c4.metric("Capital cobrado", dinero(r["capital_cobrado"]))
-                c5.metric("Intereses cobrados", dinero(r["intereses_cobrados"]))
-                c6.metric("Cuotas pagadas", r["cuotas_pagadas"])
-                st.caption(f"Comprobantes pendientes de verificar: {r['comprobantes_pendientes']}")
-            except Exception as e:
-                mensaje_db_error(e)
+            else:
+                st.subheader("📚 Libro del fondo")
+                st.caption("Solo para el administrador. Las hojas de cada asociado no se muestran aquí.")
+                archivo_libro = st.file_uploader("Subir el Excel del fondo (.xlsx)", type=["xlsx"], key="uploader_libro")
+                guardado_libro = False
+                if archivo_libro is not None:
+                    if archivo_libro.size > 15 * 1024 * 1024:
+                        st.error("El archivo supera 15 MB.")
+                    elif st.button("💾 Guardar este Excel en la app", key="btn_guardar_libro"):
+                        try:
+                            db.guardar_libro(archivo_libro.name, base64.b64encode(archivo_libro.getvalue()).decode(),
+                                             st.session_state["usuario"])
+                            guardado_libro = True
+                        except Exception as e:
+                            mensaje_db_error(e)
+                if guardado_libro:
+                    st.session_state["msg_libro"] = "Excel guardado en la app."
+                    st.rerun()
+                if "msg_libro" in st.session_state:
+                    st.success(st.session_state.pop("msg_libro"))
+
+                try:
+                    libro = db.get_libro()
+                except Exception as e:
+                    mensaje_db_error(e)
+                    libro = None
+                if not libro:
+                    st.info("Todavía no hay un Excel guardado. Súbalo arriba y pulse Guardar.")
+                else:
+                    st.caption(f"Excel guardado: {libro['nombre']} · subido el {libro['subido_en']} por {libro['subido_por']}")
+                    opciones_libro = ["Resumen de créditos (desde la app)"]
+                    try:
+                        opciones_libro += hojas_disponibles(libro["contenido"])
+                    except Exception as e:
+                        mensaje_db_error(e)
+                    vista_libro = st.radio("Ver", opciones_libro, horizontal=True, key="vista_libro")
+
+                    if vista_libro == "Resumen de créditos (desde la app)":
+                        try:
+                            creditos = db.resumen_creditos()
+                        except Exception as e:
+                            mensaje_db_error(e)
+                            creditos = []
+                        if not creditos:
+                            st.info("Todavía no hay créditos registrados en la app.")
+                        else:
+                            df_cred = pd.DataFrame(creditos).rename(columns={
+                                "usuario": "Cédula", "nombre": "Asociado", "monto": "Monto", "plazo": "Plazo",
+                                "cuota": "Cuota mensual", "cuota_actual": "Cuota actual",
+                                "mes_cuota": "Mes de la cuota", "saldo": "Saldo capital", "estado": "Estado"})
+                            st.dataframe(
+                                df_cred.style.format({"Monto": "${:,.0f}", "Cuota mensual": "${:,.0f}",
+                                                      "Saldo capital": "${:,.0f}"}),
+                                use_container_width=True, hide_index=True)
+                            st.caption(f"Créditos registrados: {len(creditos)}")
+                    else:
+                        try:
+                            st.dataframe(hoja_a_tabla(libro["contenido"], vista_libro),
+                                         use_container_width=True, hide_index=True)
+                        except Exception as e:
+                            mensaje_db_error(e)

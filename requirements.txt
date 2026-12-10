@@ -1,6 +1,5 @@
 streamlit
 pandas
-requests
-python-dateutil
-gspread
-google-auth
+openpyxl
+psycopg[binary]
+psycopg-pool

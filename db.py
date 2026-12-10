@@ -36,6 +36,10 @@ def _pool():
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS codeudor text NOT NULL DEFAULT ''")
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS ahorro numeric(16,2) NOT NULL DEFAULT 0")
         prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS saldo_cancelar numeric(16,2) NOT NULL DEFAULT 0")
+        # Libro del fondo: el Excel guardado en la app (solo lo ve el administrador).
+        prueba.execute('''CREATE TABLE IF NOT EXISTS libro_fondo (
+            id integer PRIMARY KEY, nombre text NOT NULL, contenido text NOT NULL,
+            subido_en timestamptz NOT NULL DEFAULT now(), subido_por text NOT NULL DEFAULT '')''')
         # Historial de créditos cancelados por un retanqueo (conserva el plan anterior).
         prueba.execute('''CREATE TABLE IF NOT EXISTS prestamos_historial (
             id bigserial PRIMARY KEY, usuario text NOT NULL, monto numeric(16,2) NOT NULL,
@@ -279,6 +283,57 @@ def crear_prestamo(usuario: str, monto: float, plazo: int, tasa: float, cuota: f
                 (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
                 for r in plan
             ])
+
+
+ESTADO_CREDITO_TEXTO = {
+    "al_dia": "Al día", "mora": "En mora", "pendiente": "Pendiente este mes",
+    "finalizado": "Finalizado", "sin_plan": "Sin plan",
+}
+
+
+def guardar_libro(nombre: str, contenido_b64: str, usuario: str):
+    """Guarda el Excel del fondo (reemplaza el anterior)."""
+    with _pool().connection() as conn:
+        conn.execute(
+            "INSERT INTO libro_fondo (id, nombre, contenido, subido_en, subido_por) "
+            "VALUES (1, %s, %s, now(), %s) "
+            "ON CONFLICT (id) DO UPDATE SET nombre = EXCLUDED.nombre, contenido = EXCLUDED.contenido, "
+            "subido_en = now(), subido_por = EXCLUDED.subido_por",
+            (nombre, contenido_b64, usuario),
+        )
+
+
+def get_libro():
+    with _pool().connection() as conn:
+        return conn.execute(
+            "SELECT nombre, contenido, subido_por, "
+            "to_char(subido_en AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS subido_en "
+            "FROM libro_fondo WHERE id = 1"
+        ).fetchone()
+
+
+def resumen_creditos():
+    """Un renglón por crédito registrado en la app: cuota actual, saldo y si está al día."""
+    with _pool().connection() as conn:
+        prestamos = conn.execute(
+            "SELECT p.usuario, u.nombre, p.monto, p.plazo, p.cuota FROM prestamos p "
+            "JOIN usuarios u ON u.usuario = p.usuario ORDER BY u.nombre"
+        ).fetchall()
+    hoy = date.today()
+    salida = []
+    for p in prestamos:
+        plan = get_plan(p["usuario"])
+        actual = L.cuota_actual(plan)
+        saldo, _ = saldo_pendiente(p["usuario"])
+        salida.append({
+            "usuario": p["usuario"], "nombre": p["nombre"], "monto": _f(p["monto"]),
+            "plazo": int(p["plazo"]), "cuota": _f(p["cuota"]),
+            "cuota_actual": actual["cuota_num"] if actual else "",
+            "mes_cuota": actual["mes_anio"] if actual else "",
+            "saldo": saldo,
+            "estado": ESTADO_CREDITO_TEXTO.get(L.estado_credito(plan, hoy), ""),
+        })
+    return salida
 
 
 def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
