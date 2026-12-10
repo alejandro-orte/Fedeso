@@ -609,6 +609,34 @@ else:
             """, unsafe_allow_html=True)
 
         try:
+            solicitudes_mias = db.solicitudes_de_usuario(usuario)
+        except Exception as e:
+            mensaje_db_error(e)
+            solicitudes_mias = []
+        if solicitudes_mias:
+            filas_sol = "".join(
+                f"<tr><td style='padding:8px;'>{s_['fecha']}</td>"
+                f"<td style='padding:8px;'>{s_['linea_credito']}</td>"
+                f"<td style='padding:8px; text-align:right;'>{dinero(s_['valor_solicitado'])}</td>"
+                f"<td style='padding:8px; text-align:center;'>{s_['numero_cuotas']}</td>"
+                f"<td style='padding:8px;'><strong>{s_['estado']}</strong></td></tr>"
+                for s_ in solicitudes_mias)
+            st.markdown(f"""
+            <div class="card">
+                <h4 style="margin-top:0; color:#1e3a8a; font-weight:700; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px;">
+                    📝 MIS SOLICITUDES DE CRÉDITO
+                </h4>
+                <table style="width:100%; border-collapse:collapse; font-size:0.95rem;">
+                    <thead><tr style="color:#6b7280; text-align:left; border-bottom:1px solid #e5e7eb;">
+                        <th style="padding:8px;">Fecha</th><th style="padding:8px;">Línea</th>
+                        <th style="padding:8px; text-align:right;">Valor</th><th style="padding:8px; text-align:center;">Cuotas</th>
+                        <th style="padding:8px;">Estado</th></tr></thead>
+                    <tbody>{filas_sol}</tbody>
+                </table>
+            </div>
+            """, unsafe_allow_html=True)
+
+        try:
             with st.spinner("Cargando tu información..."):
                 prestamo = db.get_prestamo(usuario)
                 plan = db.get_plan(usuario)
@@ -1343,6 +1371,23 @@ else:
                             mensaje_db_error(e)
                         if actualizado:
                             st.session_state["msg_sol"] = mensaje_sol
+                            st.rerun()
+
+                with st.expander("🗑️ Borrar una solicitud"):
+                    st.caption("Use esta opción para borrar una solicitud registrada por error. Una solicitud aprobada no se puede borrar.")
+                    sol_borrar = st.selectbox("Solicitud a borrar (ID)", solicitudes["id"].tolist(), key="sol_borrar_id")
+                    confirmar_sol = st.checkbox("Confirmo que quiero borrar esta solicitud", key="sol_borrar_ok")
+                    if st.button("Borrar solicitud", key="btn_borrar_sol", disabled=not confirmar_sol):
+                        borrado_sol = False
+                        try:
+                            db.eliminar_solicitud(int(sol_borrar))
+                            borrado_sol = True
+                        except ValueError as e:
+                            st.error(str(e))
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if borrado_sol:
+                            st.session_state["msg_sol"] = f"Solicitud {sol_borrar} borrada."
                             st.rerun()
 
         # ---- Resumen del fondo ----

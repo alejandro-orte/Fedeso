@@ -613,6 +613,31 @@ def actualizar_solicitud(solicitud_id: int, estado: str):
         conn.execute("UPDATE solicitudes SET estado = %s WHERE id = %s", (estado, solicitud_id))
 
 
+def eliminar_solicitud(solicitud_id: int):
+    """Borra una solicitud. No se borra una aprobada, porque ya cambió un crédito."""
+    with _pool().connection() as conn:
+        fila = conn.execute("SELECT estado FROM solicitudes WHERE id = %s", (solicitud_id,)).fetchone()
+        if not fila:
+            raise ValueError("La solicitud no existe.")
+        if fila["estado"] == "Aprobado":
+            raise ValueError("Una solicitud aprobada no se puede borrar: ya cambió el crédito del asociado.")
+        conn.execute("DELETE FROM solicitudes WHERE id = %s", (solicitud_id,))
+
+
+def solicitudes_de_usuario(usuario: str):
+    """Solicitudes de crédito de un asociado, con su estado."""
+    with _pool().connection() as conn:
+        filas = conn.execute(
+            "SELECT linea_credito, valor_solicitado, numero_cuotas, "
+            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS fecha, estado "
+            "FROM solicitudes WHERE usuario = %s ORDER BY fecha_solicitud DESC",
+            (usuario,),
+        ).fetchall()
+    for f in filas:
+        f["valor_solicitado"] = _f(f["valor_solicitado"])
+    return filas
+
+
 # ---------- ahorro (aportes mensuales) ----------
 def ahorro_total(usuario: str) -> float:
     """Ahorro acumulado del asociado: suma de todos sus aportes mensuales."""
