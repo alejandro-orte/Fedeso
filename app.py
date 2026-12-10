@@ -1,6 +1,7 @@
 import base64
 import logging
 import os
+import secrets as cripto
 import time
 from datetime import date
 
@@ -9,6 +10,7 @@ import streamlit as st
 
 import db
 import logica as L
+from correo import correo_valido, enviar_correo, smtp_configurado
 from seguridad import LimitadorIntentos, clave_es_valida, hash_password, verificar_password
 
 log = logging.getLogger("fedeso")
@@ -183,6 +185,98 @@ def get_limitador():
     return LimitadorIntentos()
 
 
+@st.cache_resource(show_spinner=False)
+def get_limitador_recuperacion():
+    # Máximo 3 solicitudes de código por cédula cada 30 minutos.
+    return LimitadorIntentos(max_intentos=3, ventana=30 * 60)
+
+
+MINUTOS_CODIGO = 10
+MAX_INTENTOS_CODIGO = 5
+
+
+def bloque_recuperacion():
+    """'¿Olvidó su contraseña?': código por correo, o aviso para pedirlo al administrador."""
+    with st.expander("¿Olvidó su contraseña?"):
+        if not smtp_configurado():
+            st.info("La recuperación por correo aún no está activa. Comuníquese con el administrador del fondo; "
+                    "él le asignará una contraseña temporal y al ingresar deberá crear una nueva.")
+            return
+        st.caption("Escriba su cédula. Si tiene un correo registrado, le enviaremos un código de 6 dígitos. "
+                   "Si no tiene correo, comuníquese con el administrador del fondo.")
+        paso = st.session_state.get("rec_paso", 1)
+
+        if paso == 1:
+            cedula = st.text_input("Usuario (Cédula)", key="rec_cedula").strip().lower()
+            if st.button("📧 Enviar código", key="btn_rec_enviar", use_container_width=True):
+                if not cedula:
+                    st.warning("Escriba su cédula.")
+                else:
+                    limitador = get_limitador_recuperacion()
+                    espera = limitador.segundos_bloqueado("rec:" + cedula)
+                    if espera:
+                        st.error(f"Demasiadas solicitudes. Intente de nuevo en {espera // 60 + 1} minuto(s).")
+                    else:
+                        limitador.registrar_fallo("rec:" + cedula)
+                        try:
+                            datos = db.datos_recuperacion(cedula)
+                            if datos and datos["correo"]:
+                                codigo = f"{cripto.randbelow(10**6):06d}"
+                                db.iniciar_recuperacion(cedula, hash_password(codigo), MINUTOS_CODIGO)
+                                enviar_correo(
+                                    datos["correo"],
+                                    "Código para recuperar su contraseña - FEDESO",
+                                    f"Su código de recuperación es {codigo}. Vence en {MINUTOS_CODIGO} minutos.\n"
+                                    "Si usted no lo pidió, ignore este mensaje.",
+                                )
+                        except Exception as e:
+                            # No se le dice al usuario si la cédula existe o si el correo falló.
+                            log.error("No se pudo enviar el código de recuperación: %r", e)
+                        st.session_state["rec_paso"] = 2
+                        st.session_state["rec_usuario"] = cedula
+                        st.rerun()
+
+        else:
+            cedula = st.session_state.get("rec_usuario", "")
+            st.write(f"Código enviado para el usuario **{cedula}**, si tiene correo registrado.")
+            codigo_in = st.text_input("Código recibido (6 dígitos)", key="rec_codigo").strip()
+            nueva = st.text_input("Nueva contraseña (mínimo 8 caracteres)", type="password", key="rec_nueva").strip()
+            repetir = st.text_input("Repita la nueva contraseña", type="password", key="rec_repetir").strip()
+            recuperado = False
+            col_a, col_b = st.columns(2)
+            if col_a.button("✅ Cambiar contraseña", key="btn_rec_cambiar", use_container_width=True):
+                if not codigo_in or not nueva:
+                    st.warning("Complete todos los campos.")
+                elif not clave_es_valida(nueva):
+                    st.warning("La nueva contraseña debe tener al menos 8 caracteres.")
+                elif nueva != repetir:
+                    st.error("Las contraseñas no coinciden.")
+                else:
+                    try:
+                        datos = db.datos_recuperacion(cedula)
+                        if not datos or not datos["vigente"] or not datos["recup_hash"]:
+                            st.error("El código no es válido o ya venció. Pida uno nuevo.")
+                        elif datos["recup_intentos"] >= MAX_INTENTOS_CODIGO:
+                            st.error("Demasiados intentos con este código. Pida uno nuevo.")
+                        elif not verificar_password(codigo_in, datos["recup_hash"]):
+                            db.sumar_intento_recuperacion(cedula)
+                            st.error("El código es incorrecto.")
+                        else:
+                            db.terminar_recuperacion(cedula, hash_password(nueva))
+                            recuperado = True
+                    except Exception as e:
+                        mensaje_db_error(e)
+            if col_b.button("↩️ Pedir otro código", key="btn_rec_otro", use_container_width=True):
+                st.session_state["rec_paso"] = 1
+                st.rerun()
+            if recuperado:
+                st.session_state["rec_paso"] = 1
+                st.session_state["msg_login"] = "Contraseña cambiada. Ya puede ingresar con su nueva contraseña."
+                st.rerun()
+        if "msg_login" in st.session_state:
+            st.success(st.session_state.pop("msg_login"))
+
+
 def mensaje_db_error(e: Exception):
     # El detalle técnico se registra en el servidor; al usuario solo se le muestra un aviso genérico.
     # El administrador sí ve el detalle para poder diagnosticar.
@@ -264,12 +358,50 @@ if not st.session_state["autenticado"]:
                         st.session_state["nombre"] = entrar["nombre"] or entrar["usuario"]
                         st.session_state["rol"] = entrar["rol"]
                         st.session_state["ultima_actividad"] = time.time()
+                        st.session_state["forzar_cambio"] = bool(entrar["debe_cambiar"])
                         st.rerun()
+        bloque_recuperacion()
 
 # =========================================================
 # APLICACIÓN (usuario autenticado)
 # =========================================================
 else:
+    if st.session_state.get("forzar_cambio"):
+        st.markdown("<h3 style='color:#1e3a8a;'>🔐 Cree su nueva contraseña</h3>", unsafe_allow_html=True)
+        st.warning("Por seguridad, debe cambiar la contraseña temporal antes de continuar.")
+        with st.form("form_cambio_obligatorio"):
+            nueva_obl = st.text_input("Nueva contraseña (mínimo 8 caracteres)", type="password").strip()
+            repetir_obl = st.text_input("Repita la nueva contraseña", type="password").strip()
+            guardar_obl = st.form_submit_button("Guardar nueva contraseña", use_container_width=True)
+        cambiado_obl = False
+        if guardar_obl:
+            if not clave_es_valida(nueva_obl):
+                st.error("La contraseña debe tener al menos 8 caracteres.")
+            elif nueva_obl != repetir_obl:
+                st.error("Las contraseñas no coinciden.")
+            else:
+                try:
+                    actual_obl = db.get_usuario(st.session_state["usuario"])
+                    if actual_obl and verificar_password(nueva_obl, actual_obl["contrasena"]):
+                        st.error("La nueva contraseña no puede ser igual a la temporal.")
+                    else:
+                        db.cambiar_contrasena(st.session_state["usuario"], hash_password(nueva_obl))
+                        cambiado_obl = True
+                except Exception as e:
+                    mensaje_db_error(e)
+        if st.button("Cerrar sesión", key="btn_logout_obl"):
+            for clave in ["autenticado", "usuario", "nombre", "rol", "pantalla", "forzar_cambio"]:
+                st.session_state.pop(clave, None)
+            st.rerun()
+        if cambiado_obl:
+            st.session_state["forzar_cambio"] = False
+            st.session_state["msg_pwd"] = "Contraseña cambiada correctamente."
+            st.rerun()
+        st.stop()
+
+    if "msg_pwd" in st.session_state:
+        st.success(st.session_state.pop("msg_pwd"))
+
     with st.sidebar:
         st.markdown(
             f"""
@@ -335,6 +467,50 @@ else:
                 st.rerun()
             if "msg_foto" in st.session_state:
                 st.success(st.session_state.pop("msg_foto"))
+
+        # ---- Cambiar mi contraseña ----
+        with st.expander("🔐 Cambiar mi contraseña"):
+            vol_actual = st.text_input("Contraseña actual", type="password", key="vol_actual").strip()
+            vol_nueva = st.text_input("Nueva contraseña (mínimo 8 caracteres)", type="password", key="vol_nueva").strip()
+            vol_repetir = st.text_input("Repita la nueva contraseña", type="password", key="vol_repetir").strip()
+            cambio_voluntario = False
+            if st.button("💾 Cambiar contraseña", key="btn_cambiar_pwd", use_container_width=True):
+                if not vol_actual or not vol_nueva:
+                    st.warning("Complete todos los campos.")
+                elif not clave_es_valida(vol_nueva):
+                    st.warning("La nueva contraseña debe tener al menos 8 caracteres.")
+                elif vol_nueva != vol_repetir:
+                    st.error("Las contraseñas nuevas no coinciden.")
+                else:
+                    try:
+                        actual_vol = db.get_usuario(st.session_state["usuario"])
+                        if not (actual_vol and verificar_password(vol_actual, actual_vol["contrasena"])):
+                            st.error("La contraseña actual no es correcta.")
+                        elif verificar_password(vol_nueva, actual_vol["contrasena"]):
+                            st.error("La nueva contraseña debe ser distinta a la actual.")
+                        else:
+                            db.cambiar_contrasena(st.session_state["usuario"], hash_password(vol_nueva))
+                            cambio_voluntario = True
+                    except Exception as e:
+                        mensaje_db_error(e)
+            if cambio_voluntario:
+                st.session_state["msg_pwd"] = "Contraseña cambiada correctamente."
+                st.rerun()
+
+        # ---- Mi correo de recuperación ----
+        with st.expander("📧 Mi correo de recuperación"):
+            correo_actual = db.datos_recuperacion(st.session_state["usuario"])
+            correo_actual = correo_actual["correo"] if correo_actual else ""
+            mi_correo = st.text_input("Correo", value=correo_actual, key="mi_correo").strip()
+            if st.button("💾 Guardar correo", key="btn_guardar_correo", use_container_width=True):
+                if mi_correo and not correo_valido(mi_correo):
+                    st.warning("El correo no es válido.")
+                else:
+                    try:
+                        db.guardar_correo(st.session_state["usuario"], mi_correo)
+                        st.success("Correo guardado.")
+                    except Exception as e:
+                        mensaje_db_error(e)
 
         pantalla = st.session_state["pantalla"]
         opciones_menu = [
@@ -700,6 +876,7 @@ else:
                     with col1:
                         new_user = st.text_input("Usuario (Cédula o ID)").strip().lower()
                         new_nombre = st.text_input("Nombre Completo").strip()
+                        new_correo = st.text_input("Correo (para recuperar la contraseña, opcional)").strip()
                     with col2:
                         new_pass = st.text_input("Contraseña").strip()
                         new_rol = st.selectbox("Rol", ["asociado", "admin"])
@@ -710,9 +887,11 @@ else:
                             st.warning("Por favor complete todos los campos.")
                         elif not clave_es_valida(new_pass):
                             st.warning("La contraseña debe tener al menos 8 caracteres.")
+                        elif new_correo and not correo_valido(new_correo):
+                            st.warning("El correo no es válido.")
                         else:
                             try:
-                                db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol)
+                                db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol, new_correo)
                                 st.success(f"✅ Usuario **{new_user}** registrado con éxito.")
                             except ValueError as e:
                                 st.error(str(e))
@@ -737,9 +916,11 @@ else:
 
                     with st.form(f"form_editar_usuario_{sel}"):
                         nuevo_nombre = st.text_input("Nombre", value=actual["nombre"] or "").strip()
+                        nuevo_correo = st.text_input("Correo (para recuperar la contraseña)",
+                                                     value=actual["correo"] or "").strip()
                         nuevo_rol = st.selectbox("Rol", roles,
                                                  index=roles.index(actual["rol"]) if actual["rol"] in roles else 0)
-                        nueva_clave = st.text_input("Nueva contraseña (déjela vacía para no cambiarla)",
+                        nueva_clave = st.text_input("Asignar contraseña temporal (déjela vacía para no cambiarla). El usuario deberá cambiarla al ingresar",
                                                     type="password").strip()
                         guardar = st.form_submit_button("💾 Guardar cambios", use_container_width=True)
 
@@ -751,6 +932,8 @@ else:
                             error = "La contraseña debe tener al menos 8 caracteres."
                         elif sel == st.session_state["usuario"] and nuevo_rol != "admin":
                             error = "No puedes quitarte a ti mismo el rol de administrador."
+                        elif nuevo_correo and not correo_valido(nuevo_correo):
+                            error = "El correo no es válido."
 
                         guardado = False
                         if error:
@@ -759,6 +942,7 @@ else:
                             try:
                                 db.actualizar_usuario(sel, nuevo_nombre, nuevo_rol,
                                                       hash_password(nueva_clave) if nueva_clave else None)
+                                db.guardar_correo(sel, nuevo_correo)
                                 guardado = True
                             except ValueError as e:
                                 st.error(str(e))

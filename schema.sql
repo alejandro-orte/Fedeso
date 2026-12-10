@@ -12,6 +12,11 @@ CREATE TABLE IF NOT EXISTS usuarios (
 
 -- Para bases creadas antes de existir la columna foto:
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto text NOT NULL DEFAULT '';
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS debe_cambiar boolean NOT NULL DEFAULT false;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS correo text NOT NULL DEFAULT '';
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_hash text NOT NULL DEFAULT '';
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_expira timestamptz;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_intentos integer NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS prestamos (
     usuario      text PRIMARY KEY REFERENCES usuarios(usuario) ON DELETE CASCADE,

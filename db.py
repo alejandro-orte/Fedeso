@@ -18,6 +18,13 @@ def _pool():
         prueba.execute("SELECT 1")
         # Columna de foto de perfil (se agrega sola si la base aún no la tiene).
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS foto text NOT NULL DEFAULT ''")
+        # Indica que el usuario debe cambiar su contraseña al ingresar (contraseña genérica o restablecida).
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS debe_cambiar boolean NOT NULL DEFAULT false")
+        # Recuperación de contraseña por correo.
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS correo text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_hash text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_expira timestamptz")
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_intentos integer NOT NULL DEFAULT 0")
     # El pool reconecta solo cuando Neon suspende el cómputo por inactividad.
     return ConnectionPool(
         conninfo=url,
@@ -50,7 +57,7 @@ def _filas_plan(filas):
 def get_usuario(usuario: str):
     with _pool().connection() as conn:
         return conn.execute(
-            "SELECT usuario, contrasena, nombre, rol FROM usuarios WHERE usuario = %s", (usuario,)
+            "SELECT usuario, contrasena, nombre, rol, debe_cambiar FROM usuarios WHERE usuario = %s", (usuario,)
         ).fetchone()
 
 
@@ -69,22 +76,63 @@ def guardar_foto(usuario: str, foto: str):
 
 def listar_usuarios():
     with _pool().connection() as conn:
-        return conn.execute("SELECT usuario, nombre, rol FROM usuarios ORDER BY nombre").fetchall()
+        return conn.execute("SELECT usuario, nombre, rol, correo FROM usuarios ORDER BY nombre").fetchall()
 
 
-def crear_usuario(usuario: str, contrasena_hash: str, nombre: str, rol: str):
+def guardar_correo(usuario: str, correo: str):
+    with _pool().connection() as conn:
+        conn.execute("UPDATE usuarios SET correo = %s WHERE usuario = %s", (correo, usuario))
+
+
+def iniciar_recuperacion(usuario: str, codigo_hash: str, minutos_validez: int):
+    """Guarda el código de recuperación (ya cifrado), con vencimiento y contador de intentos en cero."""
+    with _pool().connection() as conn:
+        conn.execute(
+            "UPDATE usuarios SET recup_hash = %s, recup_expira = now() + make_interval(mins => %s), "
+            "recup_intentos = 0 WHERE usuario = %s",
+            (codigo_hash, minutos_validez, usuario))
+
+
+def datos_recuperacion(usuario: str):
+    """Correo, código cifrado, vencimiento e intentos. None si el usuario no existe."""
+    with _pool().connection() as conn:
+        row = conn.execute(
+            "SELECT correo, recup_hash, recup_expira, recup_intentos, "
+            "(recup_expira IS NOT NULL AND recup_expira > now()) AS vigente "
+            "FROM usuarios WHERE usuario = %s", (usuario,)).fetchone()
+    return row
+
+
+def sumar_intento_recuperacion(usuario: str):
+    with _pool().connection() as conn:
+        conn.execute("UPDATE usuarios SET recup_intentos = recup_intentos + 1 WHERE usuario = %s", (usuario,))
+
+
+def terminar_recuperacion(usuario: str, contrasena_hash: str):
+    """Cambia la contraseña y borra el código de recuperación para que no se pueda reutilizar."""
+    with _pool().connection() as conn:
+        conn.execute(
+            "UPDATE usuarios SET contrasena = %s, debe_cambiar = FALSE, recup_hash = '', "
+            "recup_expira = NULL, recup_intentos = 0 WHERE usuario = %s",
+            (contrasena_hash, usuario))
+
+
+def crear_usuario(usuario: str, contrasena_hash: str, nombre: str, rol: str, correo: str = ""):
+    """Crea el usuario con una contraseña genérica: al ingresar deberá cambiarla."""
     try:
         with _pool().connection() as conn:
             conn.execute(
-                "INSERT INTO usuarios (usuario, contrasena, nombre, rol) VALUES (%s, %s, %s, %s)",
-                (usuario, contrasena_hash, nombre, rol),
+                "INSERT INTO usuarios (usuario, contrasena, nombre, rol, debe_cambiar, correo) "
+                "VALUES (%s, %s, %s, %s, TRUE, %s)",
+                (usuario, contrasena_hash, nombre, rol, correo),
             )
     except psycopg.errors.UniqueViolation:
         raise ValueError(f"Ya existe un usuario con la cédula {usuario}.")
 
 
 def actualizar_usuario(usuario: str, nombre: str, rol: str, contrasena_hash=None):
-    """Cambia nombre y rol; cambia la contraseña solo si se entrega un hash nuevo."""
+    """Cambia nombre y rol. Si se entrega un hash nuevo (restablecimiento por el administrador),
+    el usuario deberá cambiar esa contraseña al ingresar."""
     with _pool().connection() as conn:
         if rol != "admin":
             otros_admins = conn.execute(
@@ -94,7 +142,8 @@ def actualizar_usuario(usuario: str, nombre: str, rol: str, contrasena_hash=None
                 raise ValueError("Debe quedar al menos un administrador en el sistema.")
         if contrasena_hash:
             conn.execute(
-                "UPDATE usuarios SET nombre = %s, rol = %s, contrasena = %s WHERE usuario = %s",
+                "UPDATE usuarios SET nombre = %s, rol = %s, contrasena = %s, debe_cambiar = TRUE "
+                "WHERE usuario = %s",
                 (nombre, rol, contrasena_hash, usuario))
         else:
             conn.execute(
@@ -116,6 +165,14 @@ def eliminar_usuario(usuario: str) -> bool:
                 raise ValueError("No se puede eliminar al último administrador del sistema.")
         conn.execute("DELETE FROM usuarios WHERE usuario = %s", (usuario,))
         return True
+
+
+def cambiar_contrasena(usuario: str, contrasena_hash: str):
+    """El propio usuario cambia su contraseña; deja de estar marcado para cambio obligatorio."""
+    with _pool().connection() as conn:
+        conn.execute(
+            "UPDATE usuarios SET contrasena = %s, debe_cambiar = FALSE WHERE usuario = %s",
+            (contrasena_hash, usuario))
 
 
 # ---------- préstamos y cuotas ----------
