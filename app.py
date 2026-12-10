@@ -671,6 +671,39 @@ else:
                     use_container_width=True,
                     hide_index=True,
                 )
+
+            estado_f = db.get_estado_fondo()
+            if estado_f:
+                corte_txt = estado_f["fecha_corte"] or "sin fecha"
+                vence_txt = estado_f["cdt_vence"] or "sin fecha"
+                st.markdown(f"""
+                <div class="card">
+                    <h4 style="margin-top:0; color:#1e3a8a; font-weight:700; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px;">
+                        🏦 ESTADO DE CUENTA DEL FONDO (corte {corte_txt})
+                    </h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+                        <div class="metric-container">
+                            <span class="metric-label">Saldo en cuenta</span>
+                            <span class="metric-value">{dinero(estado_f['saldo_cuenta'])}</span>
+                        </div>
+                        <div class="metric-container">
+                            <span class="metric-label">Pagos recibidos para el mes siguiente</span>
+                            <span class="metric-value">{dinero(estado_f['abonos_siguiente_mes'])}
+                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">de {estado_f['abonos_num']} asociados</span></span>
+                        </div>
+                        <div class="metric-container">
+                            <span class="metric-label">Préstamos de asociados</span>
+                            <span class="metric-value">{dinero(estado_f['prestamos_total'])}
+                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">({estado_f['prestamos_num']} préstamos)</span></span>
+                        </div>
+                        <div class="metric-container">
+                            <span class="metric-label">CDT vigente</span>
+                            <span class="metric-value">{dinero(estado_f['cdt_monto'])}
+                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">hasta {vence_txt}</span></span>
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
         except Exception as e:
             mensaje_db_error(e)
 
@@ -1308,7 +1341,7 @@ else:
 
         # ---- Resumen del fondo ----
         with tab_resumen:
-            vista_fondo = st.radio("Vista", ["Resumen general", "Libro del fondo"], horizontal=True, key="vista_fondo")
+            vista_fondo = st.radio("Vista", ["Resumen general", "Estado de cuenta del fondo", "Libro del fondo"], horizontal=True, key="vista_fondo")
             if vista_fondo == "Resumen general":
                 st.subheader("📈 Resumen General y Balance del Fondo FEDESO")
 
@@ -1352,6 +1385,49 @@ else:
                     st.caption(f"Comprobantes pendientes de verificar: {r['comprobantes_pendientes']}")
                 except Exception as e:
                     mensaje_db_error(e)
+            elif vista_fondo == "Estado de cuenta del fondo":
+                st.subheader("🏦 Estado de cuenta del fondo")
+                st.caption("Estos datos los ven todos los asociados en su página principal.")
+                try:
+                    actual_ef = db.get_estado_fondo() or {}
+                except Exception as e:
+                    mensaje_db_error(e)
+                    actual_ef = {}
+                try:
+                    fecha_def = date.fromisoformat(actual_ef["fecha_corte"]) if actual_ef.get("fecha_corte") else date.today()
+                    vence_def = date.fromisoformat(actual_ef["cdt_vence"]) if actual_ef.get("cdt_vence") else date.today()
+                except ValueError:
+                    fecha_def, vence_def = date.today(), date.today()
+                with st.form("form_estado_fondo"):
+                    col_ef1, col_ef2 = st.columns(2)
+                    fecha_ef = col_ef1.date_input("Fecha de corte", value=fecha_def, key="ef_fecha")
+                    saldo_ef = col_ef2.number_input("Saldo en cuenta ($)", min_value=0.0, step=10000.0,
+                                                    value=float(actual_ef.get("saldo_cuenta", 0)), format="%.0f", key="ef_saldo")
+                    col_ef3, col_ef4 = st.columns(2)
+                    abonos_ef = col_ef3.number_input("Pagos recibidos para el mes siguiente ($)", min_value=0.0, step=10000.0,
+                                                     value=float(actual_ef.get("abonos_siguiente_mes", 0)), format="%.0f", key="ef_abonos")
+                    abonos_num_ef = col_ef4.number_input("Número de asociados que pagaron", min_value=0, step=1,
+                                                         value=int(actual_ef.get("abonos_num", 0)), key="ef_abonos_num")
+                    col_ef5, col_ef6 = st.columns(2)
+                    prest_num_ef = col_ef5.number_input("Número de préstamos de asociados", min_value=0, step=1,
+                                                        value=int(actual_ef.get("prestamos_num", 0)), key="ef_prest_num")
+                    prest_total_ef = col_ef6.number_input("Total de préstamos de asociados ($)", min_value=0.0, step=10000.0,
+                                                          value=float(actual_ef.get("prestamos_total", 0)), format="%.0f", key="ef_prest_total")
+                    col_ef7, col_ef8 = st.columns(2)
+                    cdt_monto_ef = col_ef7.number_input("CDT vigente ($)", min_value=0.0, step=10000.0,
+                                                        value=float(actual_ef.get("cdt_monto", 0)), format="%.0f", key="ef_cdt")
+                    cdt_vence_ef = col_ef8.date_input("CDT vence el", value=vence_def, key="ef_vence")
+                    if st.form_submit_button("💾 Guardar estado de cuenta", use_container_width=True):
+                        try:
+                            db.guardar_estado_fondo({
+                                "fecha_corte": fecha_ef.isoformat(), "saldo_cuenta": saldo_ef,
+                                "abonos_siguiente_mes": abonos_ef, "abonos_num": int(abonos_num_ef),
+                                "prestamos_num": int(prest_num_ef), "prestamos_total": prest_total_ef,
+                                "cdt_monto": cdt_monto_ef, "cdt_vence": cdt_vence_ef.isoformat(),
+                            }, st.session_state["usuario"])
+                            st.success("Estado de cuenta guardado. Ya lo ven los asociados.")
+                        except Exception as e:
+                            mensaje_db_error(e)
             else:
                 st.subheader("📚 Libro del fondo")
                 st.caption("Solo para el administrador. Las hojas de cada asociado no se muestran aquí.")

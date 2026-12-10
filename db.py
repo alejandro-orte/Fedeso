@@ -40,6 +40,13 @@ def _pool():
         prueba.execute('''CREATE TABLE IF NOT EXISTS libro_fondo (
             id integer PRIMARY KEY, nombre text NOT NULL, contenido text NOT NULL,
             subido_en timestamptz NOT NULL DEFAULT now(), subido_por text NOT NULL DEFAULT '')''')
+        # Estado de cuenta del fondo (lo registra el administrador; lo ven todos los asociados).
+        prueba.execute('''CREATE TABLE IF NOT EXISTS estado_fondo (
+            id integer PRIMARY KEY, fecha_corte date, saldo_cuenta numeric(16,2) NOT NULL DEFAULT 0,
+            abonos_siguiente_mes numeric(16,2) NOT NULL DEFAULT 0, abonos_num integer NOT NULL DEFAULT 0,
+            prestamos_num integer NOT NULL DEFAULT 0, prestamos_total numeric(16,2) NOT NULL DEFAULT 0,
+            cdt_monto numeric(16,2) NOT NULL DEFAULT 0, cdt_vence date,
+            actualizado_por text NOT NULL DEFAULT '', actualizado_en timestamptz NOT NULL DEFAULT now())''')
         # Historial de créditos cancelados por un retanqueo (conserva el plan anterior).
         prueba.execute('''CREATE TABLE IF NOT EXISTS prestamos_historial (
             id bigserial PRIMARY KEY, usuario text NOT NULL, monto numeric(16,2) NOT NULL,
@@ -301,6 +308,43 @@ def guardar_libro(nombre: str, contenido_b64: str, usuario: str):
             "subido_en = now(), subido_por = EXCLUDED.subido_por",
             (nombre, contenido_b64, usuario),
         )
+
+
+def guardar_estado_fondo(d: dict, usuario: str):
+    """Guarda el estado de cuenta del fondo (reemplaza el anterior)."""
+    with _pool().connection() as conn:
+        conn.execute(
+            "INSERT INTO estado_fondo (id, fecha_corte, saldo_cuenta, abonos_siguiente_mes, abonos_num, "
+            "prestamos_num, prestamos_total, cdt_monto, cdt_vence, actualizado_por, actualizado_en) "
+            "VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, now()) "
+            "ON CONFLICT (id) DO UPDATE SET fecha_corte = EXCLUDED.fecha_corte, "
+            "saldo_cuenta = EXCLUDED.saldo_cuenta, abonos_siguiente_mes = EXCLUDED.abonos_siguiente_mes, "
+            "abonos_num = EXCLUDED.abonos_num, prestamos_num = EXCLUDED.prestamos_num, "
+            "prestamos_total = EXCLUDED.prestamos_total, cdt_monto = EXCLUDED.cdt_monto, "
+            "cdt_vence = EXCLUDED.cdt_vence, actualizado_por = EXCLUDED.actualizado_por, "
+            "actualizado_en = now()",
+            (d["fecha_corte"], d["saldo_cuenta"], d["abonos_siguiente_mes"], d["abonos_num"],
+             d["prestamos_num"], d["prestamos_total"], d["cdt_monto"], d["cdt_vence"], usuario),
+        )
+
+
+def get_estado_fondo():
+    """Devuelve el estado de cuenta del fondo, o None si aún no se ha registrado."""
+    with _pool().connection() as conn:
+        f = conn.execute(
+            "SELECT to_char(fecha_corte, 'YYYY-MM-DD') AS fecha_corte, saldo_cuenta, "
+            "abonos_siguiente_mes, abonos_num, prestamos_num, prestamos_total, cdt_monto, "
+            "to_char(cdt_vence, 'YYYY-MM-DD') AS cdt_vence "
+            "FROM estado_fondo WHERE id = 1"
+        ).fetchone()
+    if not f:
+        return None
+    return {
+        "fecha_corte": f["fecha_corte"], "cdt_vence": f["cdt_vence"],
+        "saldo_cuenta": float(f["saldo_cuenta"]), "abonos_siguiente_mes": float(f["abonos_siguiente_mes"]),
+        "abonos_num": int(f["abonos_num"]), "prestamos_num": int(f["prestamos_num"]),
+        "prestamos_total": float(f["prestamos_total"]), "cdt_monto": float(f["cdt_monto"]),
+    }
 
 
 def get_libro():
