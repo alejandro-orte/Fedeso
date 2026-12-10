@@ -66,3 +66,29 @@ CREATE TABLE IF NOT EXISTS solicitudes (
 CREATE INDEX IF NOT EXISTS idx_cuotas_usuario ON cuotas (usuario);
 CREATE INDEX IF NOT EXISTS idx_comprobantes_estado ON comprobantes (estado);
 CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON solicitudes (estado);
+
+-- Aportes mensuales: el ahorro de cada asociado es la suma de sus aportes.
+CREATE TABLE IF NOT EXISTS aportes (
+    usuario      text NOT NULL REFERENCES usuarios(usuario) ON DELETE CASCADE,
+    anio         integer NOT NULL,
+    mes          integer NOT NULL CHECK (mes BETWEEN 1 AND 12),
+    valor        numeric(16,2) NOT NULL CHECK (valor >= 0),
+    PRIMARY KEY (usuario, anio, mes)
+);
+
+ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS codeudor text NOT NULL DEFAULT '';
+ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS ahorro numeric(16,2) NOT NULL DEFAULT 0;
+ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS saldo_cancelar numeric(16,2) NOT NULL DEFAULT 0;
+
+-- Créditos cancelados por un retanqueo (se conserva el plan anterior).
+CREATE TABLE IF NOT EXISTS prestamos_historial (
+    id           bigserial PRIMARY KEY,
+    usuario      text NOT NULL,
+    monto        numeric(16,2) NOT NULL,
+    plazo        integer NOT NULL,
+    tasa_mv      numeric(12,10) NOT NULL,
+    cuota        numeric(16,2) NOT NULL,
+    cancelado_en timestamptz NOT NULL DEFAULT now(),
+    motivo       text NOT NULL DEFAULT '',
+    plan_json    text NOT NULL DEFAULT '[]'
+);

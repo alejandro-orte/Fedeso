@@ -1,4 +1,6 @@
 streamlit
 pandas
-psycopg[binary]
-psycopg-pool
+requests
+python-dateutil
+gspread
+google-auth

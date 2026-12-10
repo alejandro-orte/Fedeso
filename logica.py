@@ -5,7 +5,7 @@ No depende de Streamlit ni de la base de datos, así que se puede probar por sep
 import re
 from datetime import date
 
-TASA_MENSUAL_DEFAULT = 0.0069865  # 0,69865 % mensual vencido
+TASA_MENSUAL_DEFAULT = 0.006976020536  # 0,6976 % mensual vencido (tasa de la hoja de cálculo del fondo)
 MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 MESES_LARGOS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
                 "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]

@@ -1,5 +1,7 @@
 """Acceso a Neon (PostgreSQL). Única capa que habla con la base de datos."""
+import json
 import re
+from datetime import date
 
 import psycopg
 import streamlit as st
@@ -25,6 +27,21 @@ def _pool():
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_hash text NOT NULL DEFAULT ''")
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_expira timestamptz")
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_intentos integer NOT NULL DEFAULT 0")
+        # Aportes mensuales del ahorro y datos de la solicitud (codeudor, ahorro, saldo a cancelar).
+        prueba.execute('''CREATE TABLE IF NOT EXISTS aportes (
+            usuario text NOT NULL REFERENCES usuarios(usuario) ON DELETE CASCADE,
+            anio integer NOT NULL, mes integer NOT NULL CHECK (mes BETWEEN 1 AND 12),
+            valor numeric(16,2) NOT NULL CHECK (valor >= 0),
+            PRIMARY KEY (usuario, anio, mes))''')
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS codeudor text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS ahorro numeric(16,2) NOT NULL DEFAULT 0")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS saldo_cancelar numeric(16,2) NOT NULL DEFAULT 0")
+        # Historial de créditos cancelados por un retanqueo (conserva el plan anterior).
+        prueba.execute('''CREATE TABLE IF NOT EXISTS prestamos_historial (
+            id bigserial PRIMARY KEY, usuario text NOT NULL, monto numeric(16,2) NOT NULL,
+            plazo integer NOT NULL, tasa_mv numeric(12,10) NOT NULL, cuota numeric(16,2) NOT NULL,
+            cancelado_en timestamptz NOT NULL DEFAULT now(), motivo text NOT NULL DEFAULT '',
+            plan_json text NOT NULL DEFAULT '[]')''')
     # El pool reconecta solo cuando Neon suspende el cómputo por inactividad.
     return ConnectionPool(
         conninfo=url,
@@ -194,6 +211,47 @@ def listar_prestamistas():
         ).fetchall()
 
 
+def saldo_pendiente(usuario: str):
+    """(saldo_capital, tiene_prestamo). El saldo es el de la última cuota pagada,
+    o el monto del préstamo si todavía no se ha pagado ninguna cuota."""
+    with _pool().connection() as conn:
+        prest = conn.execute("SELECT monto FROM prestamos WHERE usuario = %s", (usuario,)).fetchone()
+        if not prest:
+            return 0.0, False
+        fila = conn.execute(
+            "SELECT saldo FROM cuotas WHERE usuario = %s AND lower(estado) IN ('pagado', 'pagada') "
+            "ORDER BY cuota_num DESC LIMIT 1", (usuario,)
+        ).fetchone()
+        saldo = _f(fila["saldo"]) if fila else _f(prest["monto"])
+    return saldo, True
+
+
+def tiene_credito_vigente(usuario: str) -> bool:
+    saldo, existe = saldo_pendiente(usuario)
+    return existe and saldo > 0
+
+
+def es_codeudor_activo(usuario: str) -> bool:
+    """Es codeudor activo si figura como codeudor en un Crédito Ordinario aprobado
+    cuyo titular todavía tiene saldo pendiente."""
+    with _pool().connection() as conn:
+        titulares = conn.execute(
+            "SELECT DISTINCT usuario FROM solicitudes WHERE codeudor = %s "
+            "AND linea_credito = 'Crédito Ordinario' AND estado = 'Aprobado'", (usuario,)
+        ).fetchall()
+    return any(tiene_credito_vigente(t["usuario"]) for t in titulares)
+
+
+def motivo_bloqueo_solicitud(usuario: str, codeudor: str = ""):
+    """None si la solicitud puede seguir; si no, el motivo en palabras para el asociado o el administrador."""
+    if es_codeudor_activo(usuario):
+        return ("Usted es codeudor de un crédito vigente. No puede solicitar un préstamo "
+                "hasta que ese crédito esté pagado.")
+    if codeudor and tiene_credito_vigente(codeudor):
+        return "La persona indicada como codeudor tiene un crédito vigente y no puede ser codeudor."
+    return None
+
+
 def get_plan(usuario: str):
     with _pool().connection() as conn:
         filas = conn.execute(
@@ -221,6 +279,74 @@ def crear_prestamo(usuario: str, monto: float, plazo: int, tasa: float, cuota: f
                 (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
                 for r in plan
             ])
+
+
+def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
+    """Aprueba un retanqueo: cancela el crédito vigente y crea el nuevo por el valor solicitado.
+
+    - El plazo es el de la solicitud; la tasa es la que se maneja en el fondo.
+    - El saldo del crédito viejo se cancela; la diferencia (excedente) se le entrega al asociado.
+    - El plan anterior se guarda en prestamos_historial.
+    Todo ocurre en una sola transacción: si algo falla, no queda nada a medias.
+    """
+    with _pool().connection() as conn:
+        sol = conn.execute(
+            "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado "
+            "FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
+        ).fetchone()
+        if not sol:
+            raise ValueError("La solicitud no existe.")
+        if sol["linea_credito"] != "Retanqueo":
+            raise ValueError("Esta solicitud no es un retanqueo.")
+        if sol["estado"] == "Aprobado":
+            raise ValueError("Esta solicitud ya fue aprobada.")
+        usuario = sol["usuario"]
+        valor = _f(sol["valor_solicitado"])
+        plazo = int(sol["numero_cuotas"])
+
+        prest = conn.execute(
+            "SELECT monto, plazo, tasa_mv, cuota FROM prestamos WHERE usuario = %s FOR UPDATE", (usuario,)
+        ).fetchone()
+        if not prest:
+            raise ValueError("El asociado no tiene un crédito vigente para retanquear.")
+        fila = conn.execute(
+            "SELECT saldo FROM cuotas WHERE usuario = %s AND lower(estado) IN ('pagado', 'pagada') "
+            "ORDER BY cuota_num DESC LIMIT 1", (usuario,)
+        ).fetchone()
+        saldo = _f(fila["saldo"]) if fila else _f(prest["monto"])
+        if saldo <= 0:
+            raise ValueError("El crédito vigente ya está pagado; no hay saldo que retanquear.")
+        if valor <= saldo:
+            raise ValueError(f"El valor solicitado debe ser mayor al saldo pendiente ({saldo:,.0f}).")
+
+        plan_viejo = conn.execute(
+            "SELECT cuota_num, mes_anio, intereses, capital, saldo, estado FROM cuotas "
+            "WHERE usuario = %s ORDER BY cuota_num", (usuario,)
+        ).fetchall()
+        conn.execute(
+            "INSERT INTO prestamos_historial (usuario, monto, plazo, tasa_mv, cuota, motivo, plan_json) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (usuario, _f(prest["monto"]), int(prest["plazo"]), _f(prest["tasa_mv"]), _f(prest["cuota"]),
+             f"Retanqueo aprobado (solicitud {solicitud_id})",
+             json.dumps(_filas_plan(plan_viejo), default=str)),
+        )
+        conn.execute("DELETE FROM cuotas WHERE usuario = %s", (usuario,))
+        conn.execute("DELETE FROM prestamos WHERE usuario = %s", (usuario,))
+
+        primera = L.sumar_meses(date.today().replace(day=1), 1)
+        cuota, plan = L.generar_plan(valor, plazo, tasa, primera)
+        conn.execute(
+            "INSERT INTO prestamos (usuario, monto, plazo, tasa_mv, cuota) VALUES (%s, %s, %s, %s, %s)",
+            (usuario, valor, plazo, tasa, cuota),
+        )
+        with conn.cursor() as cur:
+            cur.executemany(_INSERT_CUOTA, [
+                (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
+                for r in plan
+            ])
+        conn.execute("UPDATE solicitudes SET estado = 'Aprobado' WHERE id = %s", (solicitud_id,))
+    return {"usuario": usuario, "saldo_cancelado": saldo, "excedente": valor - saldo,
+            "nuevo_monto": valor, "plazo": plazo, "cuota": cuota}
 
 
 def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float, modo: str):
@@ -358,30 +484,63 @@ def eliminar_comprobante(comprobante_id: int) -> bool:
 
 
 # ---------- solicitudes de crédito ----------
-def insertar_solicitud(usuario: str, nombre: str, linea: str, valor: float, numero_cuotas: int):
+def insertar_solicitud(usuario: str, nombre: str, linea: str, valor: float, numero_cuotas: int,
+                       codeudor: str = "", ahorro: float = 0.0, saldo_cancelar: float = 0.0):
     with _pool().connection() as conn:
         conn.execute(
-            "INSERT INTO solicitudes (usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, estado) "
-            "VALUES (%s, %s, %s, %s, %s, 'Pendiente')",
-            (usuario, nombre, linea, valor, numero_cuotas),
+            "INSERT INTO solicitudes (usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, estado, "
+            "codeudor, ahorro, saldo_cancelar) VALUES (%s, %s, %s, %s, %s, 'Pendiente', %s, %s, %s)",
+            (usuario, nombre, linea, valor, numero_cuotas, codeudor, ahorro, saldo_cancelar),
         )
 
 
 def listar_solicitudes():
     with _pool().connection() as conn:
         filas = conn.execute(
-            f"SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, "
-            f"to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado "
+            "SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, codeudor, "
+            "ahorro, saldo_cancelar, "
+            "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado "
             "FROM solicitudes ORDER BY fecha_solicitud DESC"
         ).fetchall()
     for f in filas:
         f["valor_solicitado"] = _f(f["valor_solicitado"])
+        f["ahorro"] = _f(f["ahorro"])
+        f["saldo_cancelar"] = _f(f["saldo_cancelar"])
     return filas
 
 
 def actualizar_solicitud(solicitud_id: int, estado: str):
     with _pool().connection() as conn:
         conn.execute("UPDATE solicitudes SET estado = %s WHERE id = %s", (estado, solicitud_id))
+
+
+# ---------- ahorro (aportes mensuales) ----------
+def ahorro_total(usuario: str) -> float:
+    """Ahorro acumulado del asociado: suma de todos sus aportes mensuales."""
+    with _pool().connection() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(valor), 0) AS total FROM aportes WHERE usuario = %s", (usuario,)
+        ).fetchone()
+    return _f(row["total"])
+
+
+def aportes_del_mes(anio: int, mes: int) -> dict:
+    with _pool().connection() as conn:
+        filas = conn.execute(
+            "SELECT usuario, valor FROM aportes WHERE anio = %s AND mes = %s", (anio, mes)
+        ).fetchall()
+    return {f["usuario"]: _f(f["valor"]) for f in filas}
+
+
+def guardar_aportes_del_mes(anio: int, mes: int, valores: dict):
+    """valores: {usuario: valor}. Crea o actualiza el aporte de cada asociado para ese mes."""
+    with _pool().connection() as conn:
+        for usuario, valor in valores.items():
+            conn.execute(
+                "INSERT INTO aportes (usuario, anio, mes, valor) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (usuario, anio, mes) DO UPDATE SET valor = EXCLUDED.valor",
+                (usuario, anio, mes, valor),
+            )
 
 
 # ---------- resumen del fondo ----------

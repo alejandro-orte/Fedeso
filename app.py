@@ -820,6 +820,28 @@ else:
         </div>
         """, unsafe_allow_html=True)
 
+        try:
+            ahorro_actual = db.ahorro_total(usuario)
+            saldo_actual, prestamo_existe = db.saldo_pendiente(usuario)
+            tiene_prestamo = prestamo_existe and saldo_actual > 0
+        except Exception as e:
+            mensaje_db_error(e)
+            ahorro_actual, saldo_actual, tiene_prestamo = 0.0, 0.0, False
+
+        st.markdown(f"""
+        <div class="card" style="background-color: #eff6ff; border-color: #bfdbfe;">
+            <p style="color: #1e3a8a; margin:0 0 6px 0;"><strong>Su ahorro acumulado:</strong> {dinero(ahorro_actual)}</p>
+            <p style="color: #1e3a8a; margin:0;"><strong>Máximo Express:</strong> {dinero(ahorro_actual)} &nbsp;|&nbsp;
+               <strong>Máximo Ordinario:</strong> {dinero(2 * ahorro_actual)}</p>
+        </div>
+        """, unsafe_allow_html=True)
+        if tiene_prestamo:
+            st.info(f"Saldo pendiente de su crédito vigente: {dinero(saldo_actual)}. "
+                    "Para un Retanqueo, el valor solicitado debe ser mayor a este saldo: el saldo se cancela y "
+                    "la diferencia se le entrega.")
+        else:
+            st.caption("No tiene un crédito vigente, por lo tanto no aplica Retanqueo.")
+
         with st.form("form_solicitar_credito"):
             st.markdown("#### Línea de Crédito *")
             linea_credito = st.radio("Seleccione la línea de crédito", LINEAS_CREDITO, label_visibility="collapsed")
@@ -828,6 +850,10 @@ else:
             st.markdown("#### Valor solicitado *")
             valor_solicitado = st.number_input("Ingrese el valor a solicitar ($)", min_value=0, step=100000,
                                                format="%d", label_visibility="collapsed")
+
+            st.write("")
+            st.markdown("#### Codeudor (solo para Crédito Ordinario)")
+            codeudor = st.text_input("Cédula del codeudor asociado", label_visibility="collapsed").strip().lower()
 
             st.write("")
             st.markdown("#### Número de cuotas")
@@ -839,13 +865,54 @@ else:
             submit_solicitud = st.form_submit_button("📩 Enviar Solicitud de Crédito", use_container_width=True)
 
             if submit_solicitud:
+                error_sol = None
+                codeudor_ok = ""
+                saldo_sol = 0.0
                 if valor_solicitado <= 0:
-                    st.error("El valor solicitado debe ser mayor a 0.")
+                    error_sol = "El valor solicitado debe ser mayor a 0."
+                elif linea_credito == "Crédito Express":
+                    if valor_solicitado > ahorro_actual:
+                        error_sol = f"El Crédito Express no puede superar su ahorro acumulado ({dinero(ahorro_actual)})."
+                elif linea_credito == "Crédito Ordinario":
+                    if valor_solicitado > 2 * ahorro_actual:
+                        error_sol = f"El Crédito Ordinario no puede superar el doble de su ahorro ({dinero(2 * ahorro_actual)})."
+                    elif not codeudor:
+                        error_sol = "El Crédito Ordinario requiere un codeudor asociado."
+                    elif codeudor == usuario:
+                        error_sol = "El codeudor no puede ser usted mismo."
+                    else:
+                        try:
+                            if db.get_usuario(codeudor) is None:
+                                error_sol = "La cédula del codeudor no está registrada como asociado."
+                            else:
+                                codeudor_ok = codeudor
+                        except Exception as e:
+                            mensaje_db_error(e)
+                            error_sol = "No se pudo verificar el codeudor. Intente de nuevo."
+                elif linea_credito == "Retanqueo":
+                    if not tiene_prestamo:
+                        error_sol = "Usted no tiene un crédito vigente para retanquear."
+                    elif valor_solicitado <= saldo_actual:
+                        error_sol = f"Para el Retanqueo el valor debe ser mayor al saldo pendiente ({dinero(saldo_actual)})."
+                    else:
+                        saldo_sol = saldo_actual
+
+                if not error_sol:
+                    try:
+                        error_sol = db.motivo_bloqueo_solicitud(usuario, codeudor_ok)
+                    except Exception as e:
+                        mensaje_db_error(e)
+                        error_sol = "No se pudo verificar la solicitud. Intente de nuevo."
+
+                if error_sol:
+                    st.error(error_sol)
                 else:
                     try:
                         with st.spinner("Enviando su solicitud al administrador..."):
                             db.insertar_solicitud(usuario, st.session_state["nombre"], linea_credito,
-                                                  float(valor_solicitado), int(numero_cuotas))
+                                                  float(valor_solicitado), int(numero_cuotas),
+                                                  codeudor=codeudor_ok, ahorro=float(ahorro_actual),
+                                                  saldo_cancelar=float(saldo_sol))
                         st.success("✅ ¡Su solicitud de crédito ha sido enviada exitosamente! El administrador la revisará pronto.")
                     except Exception as e:
                         mensaje_db_error(e)
@@ -1179,6 +1246,8 @@ else:
         # ---- Solicitudes ----
         with tab_solic:
             st.subheader("📝 Solicitudes de Crédito Recibidas")
+            if "msg_sol" in st.session_state:
+                st.success(st.session_state.pop("msg_sol"))
             try:
                 solicitudes = pd.DataFrame(db.listar_solicitudes())
             except Exception as e:
@@ -1188,11 +1257,17 @@ else:
             if solicitudes.empty:
                 st.info("Aún no hay solicitudes de crédito.")
             else:
+                solicitudes["excedente"] = solicitudes.apply(
+                    lambda f: f["valor_solicitado"] - f["saldo_cancelar"] if f["linea_credito"] == "Retanqueo" else 0.0,
+                    axis=1)
                 st.dataframe(
                     solicitudes.rename(columns={
                         "id": "ID", "usuario": "Cédula", "nombre": "Asociado", "linea_credito": "Línea",
-                        "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "fecha": "Fecha", "estado": "Estado"}).style.format(
-                        {"Valor": "${:,.0f}"}),
+                        "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "codeudor": "Codeudor",
+                        "ahorro": "Ahorro", "saldo_cancelar": "Saldo a cancelar", "excedente": "Excedente a entregar",
+                        "fecha": "Fecha", "estado": "Estado"}).style.format(
+                        {"Valor": "${:,.0f}", "Ahorro": "${:,.0f}", "Saldo a cancelar": "${:,.0f}",
+                         "Excedente a entregar": "${:,.0f}"}),
                     use_container_width=True, hide_index=True,
                 )
                 with st.form("form_estado_solicitud"):
@@ -1200,18 +1275,67 @@ else:
                     nuevo_estado = st.selectbox("Nuevo estado", ESTADOS_SOLICITUD)
                     if st.form_submit_button("Actualizar estado", use_container_width=True):
                         actualizado = False
+                        mensaje_sol = None
+                        linea_sel = solicitudes.loc[solicitudes["id"] == int(sol_id), "linea_credito"].iloc[0]
+                        fila_sel = solicitudes.loc[solicitudes["id"] == int(sol_id)].iloc[0]
                         try:
-                            db.actualizar_solicitud(int(sol_id), nuevo_estado)
+                            motivo_sel = None
+                            if nuevo_estado == "Aprobado":
+                                motivo_sel = db.motivo_bloqueo_solicitud(
+                                    fila_sel["usuario"], fila_sel["codeudor"] or "")
+                            if motivo_sel:
+                                raise ValueError(motivo_sel)
+                            if linea_sel == "Retanqueo" and nuevo_estado == "Aprobado":
+                                r = db.aprobar_retanqueo(int(sol_id), L.TASA_MENSUAL_DEFAULT)
+                                mensaje_sol = (
+                                    f"Retanqueo aprobado para {r['usuario']}: se canceló el saldo de "
+                                    f"{dinero(r['saldo_cancelado'])}. Excedente a entregar: {dinero(r['excedente'])}. "
+                                    f"Nuevo crédito: {dinero(r['nuevo_monto'])} a {r['plazo']} meses, "
+                                    f"cuota de {dinero(r['cuota'])}."
+                                )
+                            else:
+                                db.actualizar_solicitud(int(sol_id), nuevo_estado)
+                                mensaje_sol = f"Solicitud {sol_id} marcada como {nuevo_estado}."
                             actualizado = True
+                        except ValueError as e:
+                            st.error(str(e))
                         except Exception as e:
                             mensaje_db_error(e)
                         if actualizado:
-                            st.success(f"Solicitud {sol_id} marcada como {nuevo_estado}.")
+                            st.session_state["msg_sol"] = mensaje_sol
                             st.rerun()
 
         # ---- Resumen del fondo ----
         with tab_resumen:
             st.subheader("📈 Resumen General y Balance del Fondo FEDESO")
+
+            with st.expander("📥 Registrar aportes del mes"):
+                col_ap1, col_ap2 = st.columns(2)
+                anio_ap = int(col_ap1.number_input("Año", min_value=2022, max_value=2100,
+                                                   value=date.today().year, step=1, key="ap_anio"))
+                mes_ap = col_ap2.selectbox("Mes", list(range(1, 13)), index=date.today().month - 1,
+                                           format_func=lambda m: L.MESES_LARGOS[m - 1], key="ap_mes")
+                try:
+                    usuarios_ap = db.listar_usuarios()
+                    actuales_ap = db.aportes_del_mes(anio_ap, mes_ap)
+                except Exception as e:
+                    mensaje_db_error(e)
+                    usuarios_ap, actuales_ap = [], {}
+                if usuarios_ap:
+                    with st.form(f"form_aportes_{anio_ap}_{mes_ap}"):
+                        valores_ap = {}
+                        for u in usuarios_ap:
+                            valores_ap[u["usuario"]] = st.number_input(
+                                f"{u['nombre'] or u['usuario']} ({u['usuario']})", min_value=0, step=10000,
+                                value=int(actuales_ap.get(u["usuario"], 0)), format="%d",
+                                key=f"ap_{u['usuario']}_{anio_ap}_{mes_ap}")
+                        if st.form_submit_button("💾 Guardar aportes del mes", use_container_width=True):
+                            try:
+                                db.guardar_aportes_del_mes(anio_ap, mes_ap,
+                                                           {k: float(v) for k, v in valores_ap.items()})
+                                st.success(f"Aportes de {L.MESES_LARGOS[mes_ap - 1]} {anio_ap} guardados.")
+                            except Exception as e:
+                                mensaje_db_error(e)
             try:
                 r = db.resumen_fondo()
                 c1, c2, c3 = st.columns(3)
