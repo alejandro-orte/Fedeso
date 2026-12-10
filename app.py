@@ -571,6 +571,44 @@ else:
         st.write("")
 
         try:
+            estado_f = db.get_estado_fondo()
+        except Exception as e:
+            mensaje_db_error(e)
+            estado_f = None
+
+        if estado_f:
+            corte_txt = estado_f["fecha_corte"] or "sin fecha"
+            vence_txt = estado_f["cdt_vence"] or "sin fecha"
+            st.markdown(f"""
+            <div class="card">
+                <h4 style="margin-top:0; color:#1e3a8a; font-weight:700; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px;">
+                    🏦 ESTADO DE CUENTA DEL FONDO (corte {corte_txt})
+                </h4>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+                    <div class="metric-container">
+                        <span class="metric-label">Saldo en cuenta</span>
+                        <span class="metric-value">{dinero(estado_f['saldo_cuenta'])}</span>
+                    </div>
+                    <div class="metric-container">
+                        <span class="metric-label">Pagos recibidos para el mes siguiente</span>
+                        <span class="metric-value">{dinero(estado_f['abonos_siguiente_mes'])}
+                            <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">de {estado_f['abonos_num']} asociados</span></span>
+                    </div>
+                    <div class="metric-container">
+                        <span class="metric-label">Préstamos de asociados</span>
+                        <span class="metric-value">{dinero(estado_f['prestamos_total'])}
+                            <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">({estado_f['prestamos_num']} préstamos)</span></span>
+                    </div>
+                    <div class="metric-container">
+                        <span class="metric-label">CDT vigente</span>
+                        <span class="metric-value">{dinero(estado_f['cdt_monto'])}
+                            <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">hasta {vence_txt}</span></span>
+                    </div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        try:
             with st.spinner("Cargando tu información..."):
                 prestamo = db.get_prestamo(usuario)
                 plan = db.get_plan(usuario)
@@ -672,38 +710,6 @@ else:
                     hide_index=True,
                 )
 
-            estado_f = db.get_estado_fondo()
-            if estado_f:
-                corte_txt = estado_f["fecha_corte"] or "sin fecha"
-                vence_txt = estado_f["cdt_vence"] or "sin fecha"
-                st.markdown(f"""
-                <div class="card">
-                    <h4 style="margin-top:0; color:#1e3a8a; font-weight:700; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px;">
-                        🏦 ESTADO DE CUENTA DEL FONDO (corte {corte_txt})
-                    </h4>
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
-                        <div class="metric-container">
-                            <span class="metric-label">Saldo en cuenta</span>
-                            <span class="metric-value">{dinero(estado_f['saldo_cuenta'])}</span>
-                        </div>
-                        <div class="metric-container">
-                            <span class="metric-label">Pagos recibidos para el mes siguiente</span>
-                            <span class="metric-value">{dinero(estado_f['abonos_siguiente_mes'])}
-                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">de {estado_f['abonos_num']} asociados</span></span>
-                        </div>
-                        <div class="metric-container">
-                            <span class="metric-label">Préstamos de asociados</span>
-                            <span class="metric-value">{dinero(estado_f['prestamos_total'])}
-                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">({estado_f['prestamos_num']} préstamos)</span></span>
-                        </div>
-                        <div class="metric-container">
-                            <span class="metric-label">CDT vigente</span>
-                            <span class="metric-value">{dinero(estado_f['cdt_monto'])}
-                                <span style="font-size:0.95rem; font-weight:normal; color:#6b7280;">hasta {vence_txt}</span></span>
-                        </div>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
         except Exception as e:
             mensaje_db_error(e)
 
