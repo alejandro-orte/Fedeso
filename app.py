@@ -1113,6 +1113,10 @@ else:
                         if guardado:
                             if sel == st.session_state["usuario"]:
                                 st.session_state["nombre"] = nuevo_nombre
+                            mensaje_cambio = f"Cambios guardados para {nuevo_nombre} ({sel})."
+                            if nueva_clave:
+                                mensaje_cambio += " Se asignó la contraseña temporal; el usuario deberá cambiarla al ingresar."
+                            st.session_state["msg_admin"] = mensaje_cambio
                             st.rerun()
 
                     st.divider()
