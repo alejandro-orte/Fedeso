@@ -1181,6 +1181,45 @@ else:
                             mensaje_db_error(e)
 
         # ---- Registrar pago / recálculo ----
+            with st.expander("🔁 Ajustar un crédito vigente a la tasa fija del fondo (8,7 % E.A.)"):
+                st.caption("Recalcula el plan completo desde el monto original y el plazo. Las cuotas ya pagadas se conservan. "
+                           "Úselo solo si no hubo abonos extra a capital en ese crédito.")
+                try:
+                    usuarios_aj = [u for u in db.listar_usuarios() if db.get_prestamo(u["usuario"])]
+                except Exception as e:
+                    mensaje_db_error(e)
+                    usuarios_aj = []
+                if not usuarios_aj:
+                    st.info("No hay créditos vigentes.")
+                else:
+                    textos_aj = {u["usuario"]: f"{u['usuario']} · {u['nombre'] or ''}" for u in usuarios_aj}
+                    usuario_aj = st.selectbox("Asociado", list(textos_aj.keys()),
+                                              format_func=lambda k: textos_aj[k], key="aj_usuario")
+                    try:
+                        pr_aj = db.get_prestamo(usuario_aj)
+                        cuota_aj, _ = L.generar_plan(float(pr_aj["monto"]), int(pr_aj["plazo"]),
+                                                     L.TASA_MENSUAL_DEFAULT, date.today().replace(day=1))
+                        st.write(f"Cuota actual: **{dinero(pr_aj['cuota'])}** · Cuota a 8,7 % E.A. (sin pagos): "
+                                 f"**{dinero(cuota_aj)}** · Plazo: {pr_aj['plazo']} meses")
+                    except Exception as e:
+                        mensaje_db_error(e)
+                    confirmo_aj = st.checkbox("Confirmo que quiero recalcular este crédito", key="aj_ok")
+                    if st.button("Recalcular con la tasa del fondo", key="btn_aj", disabled=not confirmo_aj):
+                        ajustado = None
+                        try:
+                            ajustado = db.regenerar_plan_tasa_fondo(usuario_aj)
+                        except ValueError as e:
+                            st.error(str(e))
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if ajustado:
+                            st.session_state["msg_aj"] = (
+                                f"Crédito de {usuario_aj} recalculado. Cuota anterior {dinero(ajustado['cuota_anterior'])}, "
+                                f"nueva {dinero(ajustado['cuota_nueva'])}. Cuotas pagadas conservadas: {ajustado['pagadas']}.")
+                            st.rerun()
+                if "msg_aj" in st.session_state:
+                    st.success(st.session_state.pop("msg_aj"))
+
         with tab_cuota:
             st.subheader("Registrar Pago / Abono Extraordinario con Recálculo Automático")
             try:

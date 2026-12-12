@@ -452,6 +452,55 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
             "nuevo_monto": valor, "plazo": plazo, "cuota": cuota}
 
 
+def regenerar_plan_tasa_fondo(usuario: str) -> dict:
+    """Recalcula el plan completo del crédito vigente desde su monto original y plazo, con la tasa fija del fondo.
+    Las cuotas que ya estaban pagadas siguen pagadas. El plan anterior queda en prestamos_historial.
+    Todo en una sola transacción."""
+    with _pool().connection() as conn:
+        prest = conn.execute(
+            "SELECT monto, plazo, tasa_mv, cuota FROM prestamos WHERE usuario = %s FOR UPDATE", (usuario,)
+        ).fetchone()
+        if not prest:
+            raise ValueError("El asociado no tiene un crédito vigente.")
+        plan_viejo = _filas_plan(conn.execute(
+            "SELECT cuota_num, mes_anio, intereses, capital, saldo, estado FROM cuotas "
+            "WHERE usuario = %s ORDER BY cuota_num", (usuario,)).fetchall())
+        primera_fila = next((r for r in plan_viejo if r["cuota_num"] == 1), None)
+        fecha_primera = L.parsear_mes(primera_fila["mes_anio"]) if primera_fila else None
+        if fecha_primera is None:
+            raise ValueError("No se pudo leer el mes de la primera cuota del plan actual.")
+
+        monto = _f(prest["monto"])
+        plazo = int(prest["plazo"])
+        cuota, plan = L.generar_plan(monto, plazo, L.TASA_MENSUAL_DEFAULT, fecha_primera)
+        pagadas = {r["cuota_num"] for r in plan_viejo
+                   if r["cuota_num"] > 0 and str(r["estado"]).strip().lower() in L.ESTADOS_PAGADO}
+        filas = []
+        for r in plan:
+            r = dict(r)
+            if r["cuota_num"] in pagadas:
+                r["estado"] = "Pagado"
+            filas.append(r)
+
+        conn.execute(
+            "INSERT INTO prestamos_historial (usuario, monto, plazo, tasa_mv, cuota, motivo, plan_json) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (usuario, monto, plazo, _f(prest["tasa_mv"]), _f(prest["cuota"]),
+             "Plan regenerado a la tasa fija del fondo (8,7 % E.A.)",
+             json.dumps(_filas_plan(plan_viejo), default=str)),
+        )
+        conn.execute("DELETE FROM cuotas WHERE usuario = %s", (usuario,))
+        conn.execute("UPDATE prestamos SET tasa_mv = %s, cuota = %s WHERE usuario = %s",
+                     (L.TASA_MENSUAL_DEFAULT, cuota, usuario))
+        with conn.cursor() as cur:
+            cur.executemany(_INSERT_CUOTA, [
+                (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
+                for r in filas
+            ])
+    return {"cuota_anterior": _f(prest["cuota"]), "cuota_nueva": float(cuota),
+            "pagadas": len(pagadas), "plazo": plazo, "monto": monto}
+
+
 def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float, modo: str):
     """Registra un pago y recalcula el plan según el modo, en una sola transacción."""
     with _pool().connection() as conn:
