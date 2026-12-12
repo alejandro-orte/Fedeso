@@ -697,8 +697,8 @@ else:
                             <span class="metric-value" style="color:#1e3a8a;">{dinero(prestamo['cuota'])}</span>
                         </div>
                         <div class="metric-container">
-                            <span class="metric-label">Tasa Anual Nominal</span>
-                            <span class="metric-value">{tasa_pct * 12:.2f}%</span>
+                            <span class="metric-label">Tasa Efectiva Anual</span>
+                            <span class="metric-value">{((1 + prestamo["tasa_mv"]) ** 12 - 1) * 100:.2f}%</span>
                         </div>
                         <div class="metric-container">
                             <span class="metric-label">Estado del Crédito</span>
@@ -820,7 +820,7 @@ else:
         st.markdown('<h3 style="color:#1e3a8a; margin-bottom: 20px;">🧮 Simulador de Crédito FEDESO</h3>', unsafe_allow_html=True)
         st.markdown(f"""
         <div class="card" style="background-color: #eff6ff; border-color: #bfdbfe;">
-            <span style="color: #1e40af; font-size: 1rem;">💡 <strong>CALCULADORA DE CUOTAS:</strong> Diseña tu plan de crédito ideal. Tasa de interés mensual aplicada: <strong>{L.TASA_MENSUAL_DEFAULT * 100:.2f}% M.V.</strong></span>
+            <span style="color: #1e40af; font-size: 1rem;">💡 <strong>CALCULADORA DE CUOTAS:</strong> Diseña tu plan de crédito ideal. Tasa de interés aplicada: <strong>{L.TASA_EA_FONDO * 100:.2f}% E.A.</strong> ({L.TASA_MENSUAL_DEFAULT * 100:.4f}% mensual vencido)</span>
         </div>
         """, unsafe_allow_html=True)
 

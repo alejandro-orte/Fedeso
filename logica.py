@@ -5,7 +5,9 @@ No depende de Streamlit ni de la base de datos, así que se puede probar por sep
 import re
 from datetime import date
 
-TASA_MENSUAL_DEFAULT = 0.006976020536  # 0,6976 % mensual vencido (tasa de la hoja de cálculo del fondo)
+# Tasa fija del fondo: 8,7 % efectivo anual. La mensual vencida se calcula a partir de ella.
+TASA_EA_FONDO = 0.087
+TASA_MENSUAL_DEFAULT = (1 + TASA_EA_FONDO) ** (1 / 12) - 1  # ≈ 0,6976 % mensual vencido
 MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 MESES_LARGOS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
                 "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]

@@ -473,6 +473,17 @@ def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float,
                 (usuario, r["cuota_num"], r["mes_anio"], r["intereses"], r["capital"], r["saldo"], r["estado"])
                 for r in nuevo
             ])
+        # Guardar en el crédito la nueva cuota (la del próximo mes sin pagar) y el nuevo plazo.
+        futuras = [r for r in nuevo if r["cuota_num"] > num_cuota
+                   and str(r["estado"]).lower() not in L.ESTADOS_PAGADO]
+        plazo_nuevo = max((r["cuota_num"] for r in nuevo if r["cuota_num"] > 0), default=0)
+        if futuras:
+            proxima = futuras[0]
+            cuota_nueva = round(_f(proxima["intereses"]) + _f(proxima["capital"]), 2)
+            conn.execute("UPDATE prestamos SET cuota = %s, plazo = %s WHERE usuario = %s",
+                         (cuota_nueva, plazo_nuevo, usuario))
+        else:
+            conn.execute("UPDATE prestamos SET plazo = %s WHERE usuario = %s", (plazo_nuevo, usuario))
 
 
 # ---------- notificaciones de pago ----------
