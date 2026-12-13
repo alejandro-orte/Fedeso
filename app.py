@@ -1531,10 +1531,14 @@ else:
                 solicitudes["excedente"] = solicitudes.apply(
                     lambda f: f["valor_solicitado"] - f["saldo_cancelar"] if f["saldo_cancelar"] > 0 else 0.0,
                     axis=1)
+                solicitudes["codeudor_mostrar"] = solicitudes.apply(
+                    lambda f: (f"{f['codeudor']} · {f['codeudor_nombre']}"
+                               if f["codeudor"] and isinstance(f.get("codeudor_nombre"), str) and f["codeudor_nombre"]
+                               else (f["codeudor"] or "")), axis=1)
                 st.dataframe(
-                    solicitudes.rename(columns={
+                    solicitudes.drop(columns=["codeudor", "codeudor_nombre"]).rename(columns={
                         "id": "ID", "usuario": "Cédula", "nombre": "Asociado", "linea_credito": "Línea",
-                        "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "codeudor": "Codeudor",
+                        "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "codeudor_mostrar": "Codeudor",
                         "ahorro": "Ahorro", "saldo_cancelar": "Saldo a cancelar", "excedente": "Excedente a entregar",
                         "fecha": "Fecha", "estado": "Estado", "recibido": "Recibido por el asociado"}).style.format(
                         {"Valor": "${:,.0f}", "Ahorro": "${:,.0f}", "Saldo a cancelar": "${:,.0f}",

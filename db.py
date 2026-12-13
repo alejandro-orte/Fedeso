@@ -698,6 +698,7 @@ def listar_solicitudes():
     with _pool().connection() as conn:
         filas = conn.execute(
             "SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, codeudor, "
+            "(SELECT cu.nombre FROM usuarios cu WHERE cu.usuario = solicitudes.codeudor) AS codeudor_nombre, "
             "ahorro, saldo_cancelar, "
             "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado, "
             "to_char(recibido_en AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS recibido "
