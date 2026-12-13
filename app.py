@@ -501,7 +501,7 @@ else:
         # ---- Mi correo de recuperación ----
         with st.expander("📧 Mi correo de recuperación"):
             correo_actual = db.datos_recuperacion(st.session_state["usuario"])
-            correo_actual = correo_actual["correo"] if correo_actual else ""
+            correo_actual = correo_actual.get("correo") if correo_actual else ""
             mi_correo = st.text_input("Correo", value=correo_actual, key="mi_correo").strip()
             if st.button("💾 Guardar correo", key="btn_guardar_correo", use_container_width=True):
                 if mi_correo and not correo_valido(mi_correo):
@@ -1203,9 +1203,9 @@ else:
                     with st.form(f"form_editar_usuario_{sel}"):
                         nuevo_nombre = st.text_input("Nombre", value=actual["nombre"] or "").strip()
                         nuevo_correo = st.text_input("Correo (para recuperar la contraseña)",
-                                                     value=actual["correo"] or "").strip()
-                        nuevo_telefono = st.text_input("Teléfono / Celular", value=actual["telefono"] or "").strip()
-                        nuevo_direccion = st.text_input("Dirección de residencia", value=actual["direccion"] or "").strip()
+                                                     value=actual.get("correo") or "").strip()
+                        nuevo_telefono = st.text_input("Teléfono / Celular", value=actual.get("telefono") or "").strip()
+                        nuevo_direccion = st.text_input("Dirección de residencia", value=actual.get("direccion") or "").strip()
                         nuevo_rol = st.selectbox("Rol", roles,
                                                  index=roles.index(actual["rol"]) if actual["rol"] in roles else 0)
                         nueva_clave = st.text_input("Asignar contraseña temporal (déjela vacía para no cambiarla). El usuario deberá cambiarla al ingresar",
