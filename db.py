@@ -256,7 +256,7 @@ def es_codeudor_activo(usuario: str) -> bool:
     with _pool().connection() as conn:
         titulares = conn.execute(
             "SELECT DISTINCT usuario FROM solicitudes WHERE codeudor = %s "
-            "AND linea_credito LIKE '%Ordinario%' AND estado = 'Aprobado'", (usuario,)
+            "AND linea_credito LIKE '%%Ordinario%%' AND estado = 'Aprobado'", (usuario,)
         ).fetchall()
     return any(tiene_credito_vigente(t["usuario"]) for t in titulares)
 
@@ -267,7 +267,7 @@ def creditos_como_codeudor(usuario: str):
         titulares = conn.execute(
             "SELECT DISTINCT s.usuario, u.nombre, s.linea_credito FROM solicitudes s "
             "JOIN usuarios u ON u.usuario = s.usuario "
-            "WHERE s.codeudor = %s AND s.linea_credito LIKE '%Ordinario%' AND s.estado = 'Aprobado'",
+            "WHERE s.codeudor = %s AND s.linea_credito LIKE '%%Ordinario%%' AND s.estado = 'Aprobado'",
             (usuario,)).fetchall()
     vistos, salida = set(), []
     for t in titulares:
