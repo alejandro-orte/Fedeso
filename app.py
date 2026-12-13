@@ -27,7 +27,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-LINEAS_CREDITO = ["Crédito Express", "Crédito Ordinario", "Retanqueo"]
+LINEAS_CREDITO = ["Crédito Express", "Crédito Ordinario", "Retanqueo Express", "Ordinario + Retanqueo"]
 ESTADOS_SOLICITUD = ["Pendiente", "Aprobado", "Rechazado"]
 
 # =========================================================
@@ -940,7 +940,7 @@ else:
         <div class="card" style="background-color: #eff6ff; border-color: #bfdbfe;">
             <p style="color: #1e3a8a; margin:0 0 6px 0;"><strong>Su ahorro acumulado:</strong> {dinero(ahorro_actual)}</p>
             <p style="color: #1e3a8a; margin:0;"><strong>Máximo Express:</strong> {dinero(ahorro_actual)} &nbsp;|&nbsp;
-               <strong>Máximo Ordinario:</strong> {dinero(2 * ahorro_actual)}</p>
+               <strong>Máximo Ordinario:</strong> su ahorro más el de su codeudor</p>
         </div>
         """, unsafe_allow_html=True)
         if tiene_prestamo:
@@ -950,18 +950,32 @@ else:
         else:
             st.caption("No tiene un crédito vigente, por lo tanto no aplica Retanqueo.")
 
-        with st.form("form_solicitar_credito"):
-            st.markdown("#### Línea de Crédito *")
-            linea_credito = st.radio("Seleccione la línea de crédito", LINEAS_CREDITO, label_visibility="collapsed")
+        st.markdown("#### Línea de Crédito *")
+        linea_credito = st.radio("Seleccione la línea de crédito", LINEAS_CREDITO,
+                                 label_visibility="collapsed", key="sol_linea")
+        codeudor = st.text_input("Cédula del codeudor (solo para líneas con Ordinario)",
+                                 key="sol_codeudor").strip().lower()
 
+        ahorro_cod_vista = 0.0
+        if "Ordinario" in linea_credito and not codeudor:
+            st.info("Ingrese la cédula del codeudor para ver el monto máximo de esta línea.")
+        elif "Ordinario" in linea_credito and codeudor:
+            try:
+                if db.get_usuario(codeudor) is None:
+                    st.warning("La cédula del codeudor no está registrada como asociado.")
+                else:
+                    ahorro_cod_vista = db.ahorro_total(codeudor)
+            except Exception as e:
+                mensaje_db_error(e)
+        tope_vista = L.cupo_maximo(linea_credito, ahorro_actual, ahorro_cod_vista)
+        if tope_vista is not None and not ("Ordinario" in linea_credito and not codeudor):
+            st.success(f"Con esta línea puede pedir hasta **{dinero(tope_vista)}**.")
+
+        with st.form("form_solicitar_credito"):
             st.write("")
             st.markdown("#### Valor solicitado *")
             valor_solicitado = st.number_input("Ingrese el valor a solicitar ($)", min_value=0, step=100000,
                                                format="%d", label_visibility="collapsed")
-
-            st.write("")
-            st.markdown("#### Codeudor (solo para Crédito Ordinario)")
-            codeudor = st.text_input("Cédula del codeudor asociado", label_visibility="collapsed").strip().lower()
 
             st.write("")
             st.markdown("#### Número de cuotas")
@@ -978,32 +992,35 @@ else:
                 saldo_sol = 0.0
                 if valor_solicitado <= 0:
                     error_sol = "El valor solicitado debe ser mayor a 0."
-                elif linea_credito == "Crédito Express":
-                    if valor_solicitado > ahorro_actual:
-                        error_sol = f"El Crédito Express no puede superar su ahorro acumulado ({dinero(ahorro_actual)})."
-                elif linea_credito == "Crédito Ordinario":
-                    if valor_solicitado > 2 * ahorro_actual:
-                        error_sol = f"El Crédito Ordinario no puede superar el doble de su ahorro ({dinero(2 * ahorro_actual)})."
-                    elif not codeudor:
-                        error_sol = "El Crédito Ordinario requiere un codeudor asociado."
-                    elif codeudor == usuario:
-                        error_sol = "El codeudor no puede ser usted mismo."
-                    else:
+                elif "Retanqueo" in linea_credito and not tiene_prestamo:
+                    error_sol = "Usted no tiene un crédito vigente para retanquear."
+                elif "Ordinario" in linea_credito and not codeudor:
+                    error_sol = "Esta línea con Ordinario requiere un codeudor asociado."
+                elif "Ordinario" in linea_credito and codeudor == usuario:
+                    error_sol = "El codeudor no puede ser usted mismo."
+                else:
+                    ahorro_codeudor = 0.0
+                    if "Ordinario" in linea_credito:
                         try:
                             if db.get_usuario(codeudor) is None:
                                 error_sol = "La cédula del codeudor no está registrada como asociado."
                             else:
                                 codeudor_ok = codeudor
+                                ahorro_codeudor = db.ahorro_total(codeudor)
                         except Exception as e:
                             mensaje_db_error(e)
                             error_sol = "No se pudo verificar el codeudor. Intente de nuevo."
-                elif linea_credito == "Retanqueo":
-                    if not tiene_prestamo:
-                        error_sol = "Usted no tiene un crédito vigente para retanquear."
-                    elif valor_solicitado <= saldo_actual:
-                        error_sol = f"Para el Retanqueo el valor debe ser mayor al saldo pendiente ({dinero(saldo_actual)})."
-                    else:
-                        saldo_sol = saldo_actual
+                    if not error_sol:
+                        tope = L.cupo_maximo(linea_credito, ahorro_actual, ahorro_codeudor)
+                        if valor_solicitado > tope:
+                            error_sol = (f"El valor máximo para esta línea es {dinero(tope)}. "
+                                         "Revise su ahorro y el de su codeudor.")
+                        elif "Retanqueo" in linea_credito:
+                            if valor_solicitado <= saldo_actual:
+                                error_sol = (f"Para el Retanqueo el valor debe ser mayor a su saldo pendiente "
+                                             f"({dinero(saldo_actual)}).")
+                            else:
+                                saldo_sol = saldo_actual
 
                 if not error_sol:
                     try:
@@ -1021,7 +1038,13 @@ else:
                                                   float(valor_solicitado), int(numero_cuotas),
                                                   codeudor=codeudor_ok, ahorro=float(ahorro_actual),
                                                   saldo_cancelar=float(saldo_sol))
-                        st.success("✅ ¡Su solicitud de crédito ha sido enviada exitosamente! El administrador la revisará pronto.")
+                        mensaje_calc = "✅ ¡Su solicitud de crédito ha sido enviada exitosamente! El administrador la revisará pronto."
+                        if saldo_sol > 0:
+                            cuota_sol = L.calcular_cuota(float(valor_solicitado), L.TASA_MENSUAL_DEFAULT, int(numero_cuotas))
+                            mensaje_calc += (f" Cálculo: nuevo crédito {dinero(valor_solicitado)}; se cancela su saldo de "
+                                             f"{dinero(saldo_sol)}; se le entregarán {dinero(valor_solicitado - saldo_sol)}; "
+                                             f"cuota estimada {dinero(cuota_sol)} a {numero_cuotas} meses.")
+                        st.success(mensaje_calc)
                     except Exception as e:
                         mensaje_db_error(e)
 
@@ -1409,7 +1432,7 @@ else:
                 st.info("Aún no hay solicitudes de crédito.")
             else:
                 solicitudes["excedente"] = solicitudes.apply(
-                    lambda f: f["valor_solicitado"] - f["saldo_cancelar"] if f["linea_credito"] == "Retanqueo" else 0.0,
+                    lambda f: f["valor_solicitado"] - f["saldo_cancelar"] if f["saldo_cancelar"] > 0 else 0.0,
                     axis=1)
                 st.dataframe(
                     solicitudes.rename(columns={
@@ -1437,7 +1460,7 @@ else:
                             if motivo_sel:
                                 raise ValueError(motivo_sel)
                             db.actualizar_solicitud(int(sol_id), nuevo_estado)
-                            if nuevo_estado == "Aprobado" and linea_sel == "Retanqueo":
+                            if nuevo_estado == "Aprobado" and fila_sel["saldo_cancelar"] > 0:
                                 mensaje_sol = (
                                     f"Retanqueo aprobado. Excedente a entregar al asociado: "
                                     f"{dinero(fila_sel['valor_solicitado'] - fila_sel['saldo_cancelar'])}. "

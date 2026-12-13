@@ -253,7 +253,7 @@ def es_codeudor_activo(usuario: str) -> bool:
     with _pool().connection() as conn:
         titulares = conn.execute(
             "SELECT DISTINCT usuario FROM solicitudes WHERE codeudor = %s "
-            "AND linea_credito = 'Crédito Ordinario' AND estado = 'Aprobado'", (usuario,)
+            "AND linea_credito LIKE '%Ordinario%' AND estado = 'Aprobado'", (usuario,)
         ).fetchall()
     return any(tiene_credito_vigente(t["usuario"]) for t in titulares)
 
@@ -396,13 +396,13 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
     """
     with _pool().connection() as conn:
         sol = conn.execute(
-            "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado, recibido_en AS recibido "
-            "FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
+            "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado, recibido_en AS recibido, "
+            "saldo_cancelar FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
         ).fetchone()
         if not sol:
             raise ValueError("La solicitud no existe.")
-        if sol["linea_credito"] != "Retanqueo":
-            raise ValueError("Esta solicitud no es un retanqueo.")
+        if "Retanqueo" not in sol["linea_credito"] and _f(sol["saldo_cancelar"]) <= 0:
+            raise ValueError("Esta solicitud no cancela un crédito vigente.")
         if sol["estado"] != "Aprobado":
             raise ValueError("La solicitud debe estar aprobada por el administrador antes de activarla.")
         if sol["recibido"] is not None:
@@ -699,7 +699,7 @@ def confirmar_recepcion(solicitud_id: int, usuario: str):
     Para Express y Ordinario queda registrada la confirmación; el préstamo se registra desde el administrador."""
     with _pool().connection() as conn:
         sol = conn.execute(
-            "SELECT usuario, linea_credito, estado, recibido_en FROM solicitudes WHERE id = %s",
+            "SELECT usuario, linea_credito, estado, recibido_en, saldo_cancelar FROM solicitudes WHERE id = %s",
             (solicitud_id,)).fetchone()
     if not sol or sol["usuario"] != usuario:
         raise ValueError("La solicitud no existe.")
@@ -707,7 +707,7 @@ def confirmar_recepcion(solicitud_id: int, usuario: str):
         raise ValueError("Esta solicitud todavía no está aprobada.")
     if sol["recibido_en"] is not None:
         raise ValueError("Ya confirmó la recepción de esta solicitud.")
-    if sol["linea_credito"] == "Retanqueo":
+    if "Retanqueo" in sol["linea_credito"] or _f(sol["saldo_cancelar"]) > 0:
         return aprobar_retanqueo(solicitud_id, L.TASA_MENSUAL_DEFAULT)
     with _pool().connection() as conn:
         conn.execute("UPDATE solicitudes SET recibido_en = now() WHERE id = %s", (solicitud_id,))
