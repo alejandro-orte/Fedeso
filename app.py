@@ -623,6 +623,21 @@ else:
         """, unsafe_allow_html=True)
 
         try:
+            avales = db.creditos_como_codeudor(usuario)
+        except Exception as e:
+            mensaje_db_error(e)
+            avales = []
+        for av in avales:
+            st.markdown(f"""
+            <div class="card" style="border-left: 6px solid #b45309;">
+                <h4 style="margin-top:0; color:#92400e; font-weight:700;">🤝 USTED ES CODEUDOR</h4>
+                <p style="margin:0 0 6px 0;">Es codeudor de <strong>{av['nombre']}</strong> (cédula {av['usuario']}),
+                   crédito {av['linea']}. Saldo pendiente del titular: <strong>{dinero(av['saldo'])}</strong>.</p>
+                <p style="margin:0; color:#6b7280;">Mientras ese crédito esté vigente, usted no puede solicitar un nuevo crédito.</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+        try:
             solicitudes_mias = db.solicitudes_de_usuario(usuario)
         except Exception as e:
             mensaje_db_error(e)
@@ -717,6 +732,30 @@ else:
                         <div class="metric-container">
                             <span class="metric-label">Estado del Crédito</span>
                             <div style="margin-top: 4px;">{badge}</div>
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                linea_txt = prestamo.get("linea_credito") or "Sin registrar"
+                codeudor_txt = "No tiene codeudor"
+                if prestamo.get("codeudor"):
+                    datos_cod = db.get_usuario(prestamo["codeudor"])
+                    nombre_cod = (datos_cod["nombre"] if datos_cod and datos_cod.get("nombre") else prestamo["codeudor"])
+                    codeudor_txt = f"{nombre_cod} (cédula {prestamo['codeudor']})"
+                st.markdown(f"""
+                <div class="card">
+                    <h4 style="margin-top:0; color:#1e3a8a; font-weight:700; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; margin-bottom: 16px;">
+                        🏷️ TIPO DE CRÉDITO Y CODEUDOR
+                    </h4>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px;">
+                        <div class="metric-container">
+                            <span class="metric-label">Línea de crédito</span>
+                            <span class="metric-value">{linea_txt}</span>
+                        </div>
+                        <div class="metric-container">
+                            <span class="metric-label">Codeudor</span>
+                            <span class="metric-value" style="font-size: 1.05rem;">{codeudor_txt}</span>
                         </div>
                     </div>
                 </div>
@@ -1219,6 +1258,11 @@ else:
                     plazo_p = st.number_input("Plazo en Meses", value=24, step=1, min_value=1, max_value=120)
                 with col_p3:
                     fecha_inicio_p = st.date_input("Mes de la Primera Cuota", value=date.today())
+                col_p4, col_p5 = st.columns(2)
+                with col_p4:
+                    linea_p = st.selectbox("Línea de crédito", LINEAS_CREDITO, key="linea_nuevo_p")
+                with col_p5:
+                    codeudor_p = st.text_input("Cédula del codeudor (si tiene)", key="codeudor_nuevo_p").strip().lower()
 
                 cuota_calc, _ = L.generar_plan(float(monto_p), int(plazo_p), L.TASA_MENSUAL_DEFAULT,
                                                date(fecha_inicio_p.year, fecha_inicio_p.month, 1))
@@ -1239,12 +1283,42 @@ else:
                                     cuota, plan = L.generar_plan(float(monto_p), int(plazo_p), L.TASA_MENSUAL_DEFAULT,
                                                                  date(fecha_inicio_p.year, fecha_inicio_p.month, 1))
                                     db.crear_prestamo(user_p, float(monto_p), int(plazo_p),
-                                                      L.TASA_MENSUAL_DEFAULT, float(cuota), plan)
+                                                      L.TASA_MENSUAL_DEFAULT, float(cuota), plan,
+                                                      linea=linea_p, codeudor=codeudor_p)
                                 st.success(f"🎉 ¡Préstamo registrado! Se guardaron las {len(plan)} filas de **{user_p}**.")
                         except Exception as e:
                             mensaje_db_error(e)
 
         # ---- Registrar pago / recálculo ----
+            with st.expander("🏷️ Línea y codeudor de un crédito vigente"):
+                try:
+                    usuarios_lc = [u for u in db.listar_usuarios() if db.get_prestamo(u["usuario"])]
+                except Exception as e:
+                    mensaje_db_error(e)
+                    usuarios_lc = []
+                if not usuarios_lc:
+                    st.info("No hay créditos vigentes.")
+                else:
+                    etiq_lc = {u["usuario"]: f"{u['usuario']} · {u['nombre'] or ''}" for u in usuarios_lc}
+                    usr_lc = st.selectbox("Asociado", list(etiq_lc.keys()), format_func=lambda k: etiq_lc[k], key="lc_usuario")
+                    pr_lc = db.get_prestamo(usr_lc)
+                    with st.form("form_linea_codeudor"):
+                        opciones_lc = [""] + LINEAS_CREDITO
+                        linea_lc = st.selectbox("Línea de crédito", opciones_lc,
+                                                index=opciones_lc.index(pr_lc["linea_credito"]) if pr_lc["linea_credito"] in opciones_lc else 0,
+                                                format_func=lambda x: x or "Sin registrar")
+                        codeudor_lc = st.text_input("Cédula del codeudor (vacío si no tiene)",
+                                                    value=pr_lc["codeudor"]).strip().lower()
+                        if st.form_submit_button("💾 Guardar línea y codeudor", use_container_width=True):
+                            try:
+                                if codeudor_lc and db.get_usuario(codeudor_lc) is None:
+                                    st.error("La cédula del codeudor no está registrada como asociado.")
+                                else:
+                                    db.actualizar_linea_codeudor(usr_lc, linea_lc, codeudor_lc)
+                                    st.success("Línea y codeudor guardados.")
+                            except Exception as e:
+                                mensaje_db_error(e)
+
             with st.expander("🔁 Ajustar un crédito vigente a la tasa fija del fondo (8,7 % E.A.)"):
                 st.caption("Recalcula el plan completo desde el monto original y el plazo. Las cuotas ya pagadas se conservan. "
                            "Úselo solo si no hubo abonos extra a capital en ese crédito.")

@@ -41,6 +41,8 @@ def _pool():
         prueba.execute('''CREATE TABLE IF NOT EXISTS libro_fondo (
             id integer PRIMARY KEY, nombre text NOT NULL, contenido text NOT NULL,
             subido_en timestamptz NOT NULL DEFAULT now(), subido_por text NOT NULL DEFAULT '')''')
+        prueba.execute("ALTER TABLE prestamos ADD COLUMN IF NOT EXISTS linea_credito text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE prestamos ADD COLUMN IF NOT EXISTS codeudor text NOT NULL DEFAULT ''")
         # Carga histórica del ahorro: saldo de aportes hasta un mes de corte, digitado a mano por asociado.
         prueba.execute('''CREATE TABLE IF NOT EXISTS ahorro_historico (
             usuario text PRIMARY KEY, monto numeric(16,2) NOT NULL DEFAULT 0,
@@ -212,12 +214,13 @@ def cambiar_contrasena(usuario: str, contrasena_hash: str):
 def get_prestamo(usuario: str):
     with _pool().connection() as conn:
         row = conn.execute(
-            "SELECT monto, plazo, tasa_mv, cuota FROM prestamos WHERE usuario = %s", (usuario,)
+            "SELECT monto, plazo, tasa_mv, cuota, linea_credito, codeudor FROM prestamos WHERE usuario = %s", (usuario,)
         ).fetchone()
     if not row:
         return None
     return {"monto": _f(row["monto"]), "plazo": int(row["plazo"]),
-            "tasa_mv": _f(row["tasa_mv"]), "cuota": _f(row["cuota"])}
+            "tasa_mv": _f(row["tasa_mv"]), "cuota": _f(row["cuota"]),
+            "linea_credito": row["linea_credito"] or "", "codeudor": row["codeudor"] or ""}
 
 
 def listar_prestamistas():
@@ -258,6 +261,26 @@ def es_codeudor_activo(usuario: str) -> bool:
     return any(tiene_credito_vigente(t["usuario"]) for t in titulares)
 
 
+def creditos_como_codeudor(usuario: str):
+    """Créditos vigentes en los que este asociado es codeudor: titular, línea y saldo pendiente del titular."""
+    with _pool().connection() as conn:
+        titulares = conn.execute(
+            "SELECT DISTINCT s.usuario, u.nombre, s.linea_credito FROM solicitudes s "
+            "JOIN usuarios u ON u.usuario = s.usuario "
+            "WHERE s.codeudor = %s AND s.linea_credito LIKE '%Ordinario%' AND s.estado = 'Aprobado'",
+            (usuario,)).fetchall()
+    vistos, salida = set(), []
+    for t in titulares:
+        if t["usuario"] in vistos:
+            continue
+        saldo, tiene = saldo_pendiente(t["usuario"])
+        if tiene and saldo > 0:
+            vistos.add(t["usuario"])
+            salida.append({"usuario": t["usuario"], "nombre": t["nombre"] or t["usuario"],
+                           "linea": t["linea_credito"], "saldo": saldo})
+    return salida
+
+
 def motivo_bloqueo_solicitud(usuario: str, codeudor: str = ""):
     """None si la solicitud puede seguir; si no, el motivo en palabras para el asociado o el administrador."""
     if es_codeudor_activo(usuario):
@@ -283,12 +306,14 @@ _INSERT_CUOTA = (
 )
 
 
-def crear_prestamo(usuario: str, monto: float, plazo: int, tasa: float, cuota: float, plan):
+def crear_prestamo(usuario: str, monto: float, plazo: int, tasa: float, cuota: float, plan,
+                   linea: str = "", codeudor: str = ""):
     """Crea el préstamo y su plan de pagos en una sola transacción."""
     with _pool().connection() as conn:
         conn.execute(
-            "INSERT INTO prestamos (usuario, monto, plazo, tasa_mv, cuota) VALUES (%s, %s, %s, %s, %s)",
-            (usuario, monto, plazo, tasa, cuota),
+            "INSERT INTO prestamos (usuario, monto, plazo, tasa_mv, cuota, linea_credito, codeudor) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (usuario, monto, plazo, tasa, cuota, linea or "", codeudor or ""),
         )
         with conn.cursor() as cur:
             cur.executemany(_INSERT_CUOTA, [
@@ -397,7 +422,7 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
     with _pool().connection() as conn:
         sol = conn.execute(
             "SELECT usuario, linea_credito, valor_solicitado, numero_cuotas, estado, recibido_en AS recibido, "
-            "saldo_cancelar FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
+            "saldo_cancelar, codeudor FROM solicitudes WHERE id = %s FOR UPDATE", (solicitud_id,)
         ).fetchone()
         if not sol:
             raise ValueError("La solicitud no existe.")
@@ -443,8 +468,9 @@ def aprobar_retanqueo(solicitud_id: int, tasa: float) -> dict:
         primera = L.sumar_meses(date.today().replace(day=1), 1)
         cuota, plan = L.generar_plan(valor, plazo, tasa, primera)
         conn.execute(
-            "INSERT INTO prestamos (usuario, monto, plazo, tasa_mv, cuota) VALUES (%s, %s, %s, %s, %s)",
-            (usuario, valor, plazo, tasa, cuota),
+            "INSERT INTO prestamos (usuario, monto, plazo, tasa_mv, cuota, linea_credito, codeudor) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (usuario, valor, plazo, tasa, cuota, sol["linea_credito"], sol["codeudor"] or ""),
         )
         with conn.cursor() as cur:
             cur.executemany(_INSERT_CUOTA, [
@@ -503,6 +529,13 @@ def regenerar_plan_tasa_fondo(usuario: str) -> dict:
             ])
     return {"cuota_anterior": _f(prest["cuota"]), "cuota_nueva": float(cuota),
             "pagadas": len(pagadas), "plazo": plazo, "monto": monto}
+
+
+def actualizar_linea_codeudor(usuario: str, linea: str, codeudor: str):
+    """Corrige la línea y el codeudor de un crédito ya registrado."""
+    with _pool().connection() as conn:
+        conn.execute("UPDATE prestamos SET linea_credito = %s, codeudor = %s WHERE usuario = %s",
+                     (linea or "", codeudor or "", usuario))
 
 
 def registrar_pago(usuario: str, num_cuota: int, interes: float, capital: float, modo: str):
