@@ -901,9 +901,10 @@ else:
                 <strong style="color: #1e3a8a; font-size: 1.05rem;">LÍNEAS DE CRÉDITO</strong><br>
                 <hr style="margin: 5px 0; border: none; border-top: 1px solid #cbd5e1; width: 30%;">
                 <ul style="margin-top: 5px; color: #334155; font-size: 0.95rem;">
-                    <li><strong>Crédito Express:</strong> Hasta por el 100% del valor ahorrado. No requiere codeudor.</li>
-                    <li><strong>Crédito Ordinario:</strong> Hasta dos veces el valor ahorrado, debe contar con un codeudor (obligatoriamente asociado).</li>
-                    <li><strong>Retanqueo:</strong> Renovación o ampliación de un crédito vigente.</li>
+                    <li><strong>Crédito Express:</strong> Hasta el 100% de su ahorro acumulado. Es un crédito nuevo y no requiere codeudor.</li>
+                    <li><strong>Crédito Ordinario:</strong> Hasta su ahorro más el ahorro de su codeudor. Es un crédito nuevo y el codeudor debe ser un asociado.</li>
+                    <li><strong>Retanqueo Express:</strong> Para quien ya tiene un crédito vigente. Hasta el 100% de su ahorro. Se cancela el saldo que debe y se le entrega la diferencia. No requiere codeudor.</li>
+                    <li><strong>Ordinario + Retanqueo:</strong> Para quien ya tiene un crédito vigente. Hasta su ahorro más el ahorro de su codeudor. Se cancela el saldo que debe y se le entrega la diferencia. Requiere codeudor asociado.</li>
                 </ul>
             </div>
             <div>
