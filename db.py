@@ -41,6 +41,10 @@ def _pool():
         prueba.execute('''CREATE TABLE IF NOT EXISTS libro_fondo (
             id integer PRIMARY KEY, nombre text NOT NULL, contenido text NOT NULL,
             subido_en timestamptz NOT NULL DEFAULT now(), subido_por text NOT NULL DEFAULT '')''')
+        # Carga histórica del ahorro: saldo de aportes hasta un mes de corte, digitado a mano por asociado.
+        prueba.execute('''CREATE TABLE IF NOT EXISTS ahorro_historico (
+            usuario text PRIMARY KEY, monto numeric(16,2) NOT NULL DEFAULT 0,
+            hasta_anio integer NOT NULL DEFAULT 0, hasta_mes integer NOT NULL DEFAULT 0)''')
         # Estado de cuenta del fondo (lo registra el administrador; lo ven todos los asociados).
         prueba.execute('''CREATE TABLE IF NOT EXISTS estado_fondo (
             id integer PRIMARY KEY, fecha_corte date, saldo_cuenta numeric(16,2) NOT NULL DEFAULT 0,
@@ -727,12 +731,38 @@ def solicitudes_de_usuario(usuario: str):
 
 # ---------- ahorro (aportes mensuales) ----------
 def ahorro_total(usuario: str) -> float:
-    """Ahorro acumulado del asociado: suma de todos sus aportes mensuales."""
+    """Ahorro acumulado: carga histórica (hasta el mes de corte) más los aportes mensuales posteriores al corte."""
     with _pool().connection() as conn:
         row = conn.execute(
-            "SELECT COALESCE(SUM(valor), 0) AS total FROM aportes WHERE usuario = %s", (usuario,)
+            "SELECT COALESCE(SUM(a.valor), 0) AS mensual, "
+            "COALESCE((SELECT monto FROM ahorro_historico WHERE usuario = %s), 0) AS historico, "
+            "COALESCE((SELECT hasta_anio * 100 + hasta_mes FROM ahorro_historico WHERE usuario = %s), 0) AS corte "
+            "FROM aportes a WHERE a.usuario = %s AND (a.anio * 100 + a.mes) > "
+            "COALESCE((SELECT hasta_anio * 100 + hasta_mes FROM ahorro_historico WHERE usuario = %s), 0)",
+            (usuario, usuario, usuario, usuario),
         ).fetchone()
-    return _f(row["total"])
+    return _f(row["historico"]) + _f(row["mensual"])
+
+
+def guardar_ahorro_historico(anio: int, mes: int, valores: dict):
+    """valores: {usuario: monto acumulado hasta anio/mes}. Reemplaza la carga anterior."""
+    with _pool().connection() as conn:
+        for usuario, monto in valores.items():
+            conn.execute(
+                "INSERT INTO ahorro_historico (usuario, monto, hasta_anio, hasta_mes) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (usuario) DO UPDATE SET monto = EXCLUDED.monto, "
+                "hasta_anio = EXCLUDED.hasta_anio, hasta_mes = EXCLUDED.hasta_mes",
+                (usuario, monto, anio, mes),
+            )
+
+
+def get_ahorro_historico():
+    """{usuario: monto} de la carga histórica y el corte (anio, mes) si existe."""
+    with _pool().connection() as conn:
+        filas = conn.execute("SELECT usuario, monto, hasta_anio, hasta_mes FROM ahorro_historico").fetchall()
+    montos = {f["usuario"]: _f(f["monto"]) for f in filas}
+    corte = (int(filas[0]["hasta_anio"]), int(filas[0]["hasta_mes"])) if filas else None
+    return montos, corte
 
 
 def aportes_del_mes(anio: int, mes: int) -> dict:
@@ -744,10 +774,34 @@ def aportes_del_mes(anio: int, mes: int) -> dict:
 
 
 def total_aportes_app() -> float:
-    """Suma de todos los aportes registrados en la app, de todos los asociados."""
+    """Ahorro acumulado de todos los asociados: carga histórica más aportes posteriores al corte."""
     with _pool().connection() as conn:
-        row = conn.execute("SELECT COALESCE(SUM(valor), 0) AS total FROM aportes").fetchone()
-    return _f(row["total"])
+        row = conn.execute(
+            "SELECT COALESCE((SELECT SUM(monto) FROM ahorro_historico), 0) AS historico, "
+            "COALESCE((SELECT SUM(a.valor) FROM aportes a WHERE (a.anio * 100 + a.mes) > "
+            "COALESCE((SELECT MAX(hasta_anio * 100 + hasta_mes) FROM ahorro_historico), 0)), 0) AS mensual"
+        ).fetchone()
+    return _f(row["historico"]) + _f(row["mensual"])
+
+
+def verificar_aportes_mes(anio: int, mes: int, usuarios: list, monto: float):
+    """El admin confirma que estos asociados pagaron el aporte del mes.
+    Registra el monto solo si no hay ya un aporte para ese mes (así no se duplica).
+    Devuelve (registrados, ya_existian)."""
+    registrados, ya_existian = [], []
+    with _pool().connection() as conn:
+        for usuario in usuarios:
+            fila = conn.execute(
+                "SELECT valor FROM aportes WHERE usuario = %s AND anio = %s AND mes = %s",
+                (usuario, anio, mes)).fetchone()
+            if fila:
+                ya_existian.append(usuario)
+                continue
+            conn.execute(
+                "INSERT INTO aportes (usuario, anio, mes, valor) VALUES (%s, %s, %s, %s)",
+                (usuario, anio, mes, monto))
+            registrados.append(usuario)
+    return registrados, ya_existian
 
 
 def guardar_aportes_del_mes(anio: int, mes: int, valores: dict):

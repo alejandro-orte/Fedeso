@@ -1485,6 +1485,71 @@ else:
             if vista_fondo == "Resumen general":
                 st.subheader("📈 Resumen General y Balance del Fondo FEDESO")
 
+                with st.expander("📚 Carga histórica del ahorro (una sola vez por asociado)"):
+                    st.caption("Digite el ahorro acumulado de cada asociado hasta el mes de corte. "
+                               "Los aportes mensuales que registre después de ese mes se suman encima.")
+                    try:
+                        montos_h, corte_h = db.get_ahorro_historico()
+                        usuarios_h = db.listar_usuarios()
+                    except Exception as e:
+                        mensaje_db_error(e)
+                        montos_h, corte_h, usuarios_h = {}, None, []
+                    col_h1, col_h2 = st.columns(2)
+                    anio_h = int(col_h1.number_input("Año de corte", min_value=2019, max_value=2100,
+                                                     value=corte_h[0] if corte_h else 2026, step=1, key="h_anio"))
+                    mes_h = col_h2.selectbox("Mes de corte", list(range(1, 13)),
+                                             index=(corte_h[1] - 1) if corte_h else 10,
+                                             format_func=lambda m: L.MESES_LARGOS[m - 1], key="h_mes")
+                    if usuarios_h:
+                        with st.form("form_ahorro_historico"):
+                            valores_h = {}
+                            for u in usuarios_h:
+                                valores_h[u["usuario"]] = st.number_input(
+                                    f"{u['nombre'] or u['usuario']} ({u['usuario']})", min_value=0.0, step=10000.0,
+                                    value=float(montos_h.get(u["usuario"], 0)), format="%.0f",
+                                    key=f"h_{u['usuario']}")
+                            if st.form_submit_button("💾 Guardar carga histórica", use_container_width=True):
+                                try:
+                                    db.guardar_ahorro_historico(anio_h, mes_h,
+                                                                {k: float(v) for k, v in valores_h.items()})
+                                    st.success(f"Carga histórica guardada hasta {L.MESES_LARGOS[mes_h - 1]} {anio_h}. "
+                                               f"Total: {dinero(sum(valores_h.values()))}.")
+                                except Exception as e:
+                                    mensaje_db_error(e)
+
+                with st.expander(f"✅ Verificar pago del aporte mensual (+{dinero(L.APORTE_MENSUAL)})"):
+                    st.caption("Marque a los asociados cuyo pago del aporte del mes ya verificó. "
+                               "Si alguien ya tiene aporte registrado para ese mes, no se cambia.")
+                    try:
+                        usuarios_v = db.listar_usuarios()
+                    except Exception as e:
+                        mensaje_db_error(e)
+                        usuarios_v = []
+                    col_v1, col_v2 = st.columns(2)
+                    anio_v = int(col_v1.number_input("Año", min_value=2019, max_value=2100,
+                                                     value=date.today().year, step=1, key="v_anio"))
+                    mes_v = col_v2.selectbox("Mes", list(range(1, 13)), index=date.today().month - 1,
+                                             format_func=lambda m: L.MESES_LARGOS[m - 1], key="v_mes")
+                    etiquetas_v = {u["usuario"]: f"{u['nombre'] or u['usuario']} ({u['usuario']})" for u in usuarios_v}
+                    pagaron = st.multiselect("Asociados cuyo pago verificó", list(etiquetas_v.keys()),
+                                             format_func=lambda k: etiquetas_v[k], key="v_pagaron")
+                    if st.button(f"Confirmar pago de {len(pagaron)} aporte(s) de {dinero(L.APORTE_MENSUAL)}",
+                                 key="btn_verificar_aportes", disabled=not pagaron):
+                        verificado = None
+                        try:
+                            verificado = db.verificar_aportes_mes(anio_v, mes_v, pagaron, float(L.APORTE_MENSUAL))
+                        except Exception as e:
+                            mensaje_db_error(e)
+                        if verificado:
+                            registrados_v, ya_v = verificado
+                            st.session_state["msg_verif_aporte"] = (
+                                f"Registrados: {len(registrados_v)} aporte(s) de {dinero(L.APORTE_MENSUAL)} "
+                                f"para {L.MESES_LARGOS[mes_v - 1]} {anio_v}. "
+                                f"Ya tenían aporte ese mes: {len(ya_v)}.")
+                            st.rerun()
+                    if "msg_verif_aporte" in st.session_state:
+                        st.success(st.session_state.pop("msg_verif_aporte"))
+
                 with st.expander("📥 Registrar aportes del mes"):
                     col_ap1, col_ap2 = st.columns(2)
                     anio_ap = int(col_ap1.number_input("Año", min_value=2022, max_value=2100,

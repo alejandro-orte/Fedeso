@@ -7,6 +7,7 @@ from datetime import date
 
 # Tasa fija del fondo: 8,7 % efectivo anual. La mensual vencida se calcula a partir de ella.
 TASA_EA_FONDO = 0.087
+APORTE_MENSUAL = 80000  # aporte mensual fijo por asociado
 TASA_MENSUAL_DEFAULT = (1 + TASA_EA_FONDO) ** (1 / 12) - 1  # ≈ 0,6976 % mensual vencido
 MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 MESES_LARGOS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
