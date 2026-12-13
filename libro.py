@@ -54,3 +54,25 @@ def hojas_disponibles(contenido_b64: str):
         return [h for h in HOJAS_VISIBLES if h in libro.sheetnames]
     finally:
         libro.close()
+
+
+def total_aportes_excel(contenido_b64: str):
+    """Total acumulado de aportes que trae el Excel (fila 'Total Aportes', última columna con dato).
+    Devuelve None si no lo encuentra."""
+    libro = openpyxl.load_workbook(io.BytesIO(base64.b64decode(contenido_b64)), read_only=True, data_only=True)
+    try:
+        if "Aportes 2022-2024" not in libro.sheetnames:
+            return None
+        ws = libro["Aportes 2022-2024"]
+        resultado = None
+        # Hay dos filas con ese nombre: 'Total aportes' (del mes) y 'Total Aportes' (acumulado).
+        # El acumulado está más abajo, así que se queda con la última coincidencia.
+        for fila in ws.iter_rows(min_row=1, max_row=ws.max_row, values_only=True):
+            etiqueta = fila[1] if len(fila) > 1 else None
+            if isinstance(etiqueta, str) and etiqueta.strip().lower() == "total aportes":
+                numeros = [v for v in fila[2:] if isinstance(v, (int, float))]
+                if numeros:
+                    resultado = float(numeros[-1])
+        return resultado
+    finally:
+        libro.close()

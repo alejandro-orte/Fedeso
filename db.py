@@ -743,6 +743,13 @@ def aportes_del_mes(anio: int, mes: int) -> dict:
     return {f["usuario"]: _f(f["valor"]) for f in filas}
 
 
+def total_aportes_app() -> float:
+    """Suma de todos los aportes registrados en la app, de todos los asociados."""
+    with _pool().connection() as conn:
+        row = conn.execute("SELECT COALESCE(SUM(valor), 0) AS total FROM aportes").fetchone()
+    return _f(row["total"])
+
+
 def guardar_aportes_del_mes(anio: int, mes: int, valores: dict):
     """valores: {usuario: valor}. Crea o actualiza el aporte de cada asociado para ese mes."""
     with _pool().connection() as conn:
