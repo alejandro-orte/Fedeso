@@ -11,7 +11,7 @@ import streamlit as st
 import db
 import logica as L
 from correo import correo_valido, enviar_correo, smtp_configurado
-from libro import hoja_a_tabla, hojas_disponibles, total_aportes_excel
+from libro import hoja_a_tabla, hojas_disponibles
 from seguridad import LimitadorIntentos, clave_es_valida, hash_password, verificar_password
 
 log = logging.getLogger("fedeso")
@@ -1523,24 +1523,8 @@ else:
                     c5.metric("Intereses cobrados", dinero(r["intereses_cobrados"]))
                     c6.metric("Cuotas pagadas", r["cuotas_pagadas"])
                     st.caption(f"Comprobantes pendientes de verificar: {r['comprobantes_pendientes']}")
-                    st.markdown("#### 💰 Conciliación de aportes")
-                    total_app = db.total_aportes_app()
-                    st.write(f"Total de aportes registrados en la app: **{dinero(total_app)}**")
-                    try:
-                        libro_c = db.get_libro()
-                        total_excel = total_aportes_excel(libro_c["contenido"]) if libro_c else None
-                    except Exception as e:
-                        mensaje_db_error(e)
-                        total_excel = None
-                    if total_excel is None:
-                        st.info("Para comparar con el Excel, guarde primero el Excel en 📚 Libro del fondo.")
-                    else:
-                        falta = total_excel - total_app
-                        st.write(f"Total de aportes según el Excel (hasta el último mes): **{dinero(total_excel)}**")
-                        if abs(falta) < 1:
-                            st.success("Los aportes de la app cuadran con el Excel.")
-                        else:
-                            st.warning(f"Faltan por registrar **{dinero(falta)}** en la app.")
+                    st.markdown("#### 💰 Aportes")
+                    st.write(f"Total de aportes registrados en la app: **{dinero(db.total_aportes_app())}**")
                 except Exception as e:
                     mensaje_db_error(e)
             elif vista_fondo == "Estado de cuenta del fondo":
