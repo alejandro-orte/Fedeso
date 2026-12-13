@@ -714,6 +714,16 @@ def confirmar_recepcion(solicitud_id: int, usuario: str):
     return None
 
 
+def codeudor_del_credito_vigente(usuario: str):
+    """Cédula del codeudor del crédito Ordinario aprobado más reciente del asociado. None si no tiene."""
+    with _pool().connection() as conn:
+        fila = conn.execute(
+            "SELECT codeudor FROM solicitudes WHERE usuario = %s AND estado = 'Aprobado' "
+            "AND linea_credito LIKE '%%Ordinario%%' AND COALESCE(codeudor, '') <> '' "
+            "ORDER BY fecha_solicitud DESC LIMIT 1", (usuario,)).fetchone()
+    return fila["codeudor"] if fila else None
+
+
 def solicitudes_de_usuario(usuario: str):
     """Solicitudes de crédito de un asociado, con su estado."""
     with _pool().connection() as conn:

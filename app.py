@@ -957,6 +957,19 @@ else:
         codeudor = st.text_input("Cédula del codeudor (solo para líneas con Ordinario)",
                                  key="sol_codeudor").strip().lower()
 
+        codeudor_vigente = None
+        if "Ordinario" in linea_credito and tiene_prestamo:
+            try:
+                codeudor_vigente = db.codeudor_del_credito_vigente(usuario)
+            except Exception as e:
+                mensaje_db_error(e)
+        if codeudor_vigente and codeudor and codeudor != codeudor_vigente:
+            st.warning(f"Su crédito Ordinario vigente tiene como codeudor a {codeudor_vigente}. "
+                       "Para retanquear con Ordinario debe usar el mismo codeudor.")
+        elif codeudor_vigente and not codeudor:
+            st.info(f"Su crédito Ordinario vigente tiene como codeudor a {codeudor_vigente}. "
+                    "Para retanquear con Ordinario debe usar ese mismo codeudor.")
+
         ahorro_cod_vista = 0.0
         if "Ordinario" in linea_credito and not codeudor:
             st.info("Ingrese la cédula del codeudor para ver el monto máximo de esta línea.")
@@ -971,6 +984,12 @@ else:
         tope_vista = L.cupo_maximo(linea_credito, ahorro_actual, ahorro_cod_vista)
         if tope_vista is not None and not ("Ordinario" in linea_credito and not codeudor):
             st.success(f"Con esta línea puede pedir hasta **{dinero(tope_vista)}**.")
+            if "Retanqueo" in linea_credito and tiene_prestamo:
+                desembolso_max = max(0.0, tope_vista - saldo_actual)
+                st.info(f"Usted debe **{dinero(saldo_actual)}**. Si pide el máximo, se cancela ese saldo y se le "
+                        f"desembolsan **{dinero(desembolso_max)}**.")
+            elif "Retanqueo" in linea_credito and not tiene_prestamo:
+                st.warning("Esta línea requiere un crédito vigente. Usted no tiene uno registrado.")
 
         with st.form("form_solicitar_credito"):
             st.write("")
@@ -999,6 +1018,9 @@ else:
                     error_sol = "Esta línea con Ordinario requiere un codeudor asociado."
                 elif "Ordinario" in linea_credito and codeudor == usuario:
                     error_sol = "El codeudor no puede ser usted mismo."
+                elif "Ordinario" in linea_credito and tiene_prestamo and codeudor_vigente and codeudor != codeudor_vigente:
+                    error_sol = (f"Para retanquear con Ordinario debe usar el mismo codeudor de su crédito vigente "
+                                 f"({codeudor_vigente}).")
                 else:
                     ahorro_codeudor = 0.0
                     if "Ordinario" in linea_credito:
