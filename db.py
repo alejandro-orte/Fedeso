@@ -24,6 +24,11 @@ def _pool():
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS debe_cambiar boolean NOT NULL DEFAULT false")
         # Recuperación de contraseña por correo.
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS correo text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS telefono text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS direccion text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS telefono text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS direccion text NOT NULL DEFAULT ''")
+        prueba.execute("ALTER TABLE solicitudes ADD COLUMN IF NOT EXISTS correo text NOT NULL DEFAULT ''")
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_hash text NOT NULL DEFAULT ''")
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_expira timestamptz")
         prueba.execute("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS recup_intentos integer NOT NULL DEFAULT 0")
@@ -111,7 +116,21 @@ def guardar_foto(usuario: str, foto: str):
 
 def listar_usuarios():
     with _pool().connection() as conn:
-        return conn.execute("SELECT usuario, nombre, rol, correo FROM usuarios ORDER BY nombre").fetchall()
+        return conn.execute("SELECT usuario, nombre, rol, correo, telefono, direccion FROM usuarios ORDER BY nombre").fetchall()
+
+
+def guardar_contacto(usuario: str, correo: str, telefono: str, direccion: str):
+    """Datos de contacto del asociado: correo, teléfono y dirección de residencia."""
+    with _pool().connection() as conn:
+        conn.execute("UPDATE usuarios SET correo = %s, telefono = %s, direccion = %s WHERE usuario = %s",
+                     (correo or "", telefono or "", direccion or "", usuario))
+
+
+def get_contacto(usuario: str):
+    with _pool().connection() as conn:
+        f = conn.execute("SELECT usuario, nombre, correo, telefono, direccion FROM usuarios WHERE usuario = %s",
+                         (usuario,)).fetchone()
+    return f
 
 
 def guardar_correo(usuario: str, correo: str):
@@ -685,12 +704,15 @@ def eliminar_comprobante(comprobante_id: int) -> bool:
 
 # ---------- solicitudes de crédito ----------
 def insertar_solicitud(usuario: str, nombre: str, linea: str, valor: float, numero_cuotas: int,
-                       codeudor: str = "", ahorro: float = 0.0, saldo_cancelar: float = 0.0):
+                       codeudor: str = "", ahorro: float = 0.0, saldo_cancelar: float = 0.0,
+                       correo: str = "", telefono: str = "", direccion: str = ""):
     with _pool().connection() as conn:
         conn.execute(
             "INSERT INTO solicitudes (usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, estado, "
-            "codeudor, ahorro, saldo_cancelar) VALUES (%s, %s, %s, %s, %s, 'Pendiente', %s, %s, %s)",
-            (usuario, nombre, linea, valor, numero_cuotas, codeudor, ahorro, saldo_cancelar),
+            "codeudor, ahorro, saldo_cancelar, correo, telefono, direccion) "
+            "VALUES (%s, %s, %s, %s, %s, 'Pendiente', %s, %s, %s, %s, %s, %s)",
+            (usuario, nombre, linea, valor, numero_cuotas, codeudor, ahorro, saldo_cancelar,
+             correo or "", telefono or "", direccion or ""),
         )
 
 
@@ -699,6 +721,7 @@ def listar_solicitudes():
         filas = conn.execute(
             "SELECT id, usuario, nombre, linea_credito, valor_solicitado, numero_cuotas, codeudor, "
             "(SELECT cu.nombre FROM usuarios cu WHERE cu.usuario = solicitudes.codeudor) AS codeudor_nombre, "
+            "correo, telefono, direccion, "
             "ahorro, saldo_cancelar, "
             "to_char(fecha_solicitud AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS fecha, estado, "
             "to_char(recibido_en AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD HH24:MI') AS recibido "

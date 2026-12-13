@@ -983,6 +983,24 @@ else:
                <strong>Máximo Ordinario:</strong> su ahorro más el de su codeudor</p>
         </div>
         """, unsafe_allow_html=True)
+        try:
+            contacto = db.get_contacto(usuario) or {}
+        except Exception as e:
+            mensaje_db_error(e)
+            contacto = {}
+        faltan_datos = not (contacto.get("correo") and contacto.get("telefono"))
+        st.markdown(f"""
+        <div class="card" style="background-color: #f9fafb;">
+            <p style="margin:0 0 6px 0; color:#1e3a8a; font-weight:700;">📇 Sus datos (tomados de su registro)</p>
+            <p style="margin:0;">Documento: <strong>{usuario}</strong> &nbsp;|&nbsp; Nombre: <strong>{st.session_state['nombre']}</strong></p>
+            <p style="margin:0;">Email: <strong>{contacto.get('correo') or '—'}</strong> &nbsp;|&nbsp;
+               Teléfono: <strong>{contacto.get('telefono') or '—'}</strong></p>
+            <p style="margin:0;">Dirección: <strong>{contacto.get('direccion') or '—'}</strong></p>
+        </div>
+        """, unsafe_allow_html=True)
+        if faltan_datos:
+            st.warning("Falta su correo o su teléfono en el registro. Pida al administrador que los registre antes de enviar la solicitud.")
+
         if tiene_prestamo:
             st.info(f"Saldo pendiente de su crédito vigente: {dinero(saldo_actual)}. "
                     "Para un Retanqueo, el valor solicitado debe ser mayor a este saldo: el saldo se cancela y "
@@ -1049,7 +1067,9 @@ else:
                 error_sol = None
                 codeudor_ok = ""
                 saldo_sol = 0.0
-                if valor_solicitado <= 0:
+                if faltan_datos:
+                    error_sol = "Falta su correo o su teléfono en el registro. Pida al administrador que los registre."
+                elif valor_solicitado <= 0:
                     error_sol = "El valor solicitado debe ser mayor a 0."
                 elif "Retanqueo" in linea_credito and not tiene_prestamo:
                     error_sol = "Usted no tiene un crédito vigente para retanquear."
@@ -1099,7 +1119,10 @@ else:
                             db.insertar_solicitud(usuario, st.session_state["nombre"], linea_credito,
                                                   float(valor_solicitado), int(numero_cuotas),
                                                   codeudor=codeudor_ok, ahorro=float(ahorro_actual),
-                                                  saldo_cancelar=float(saldo_sol))
+                                                  saldo_cancelar=float(saldo_sol),
+                                                  correo=contacto.get("correo") or "",
+                                                  telefono=contacto.get("telefono") or "",
+                                                  direccion=contacto.get("direccion") or "")
                         mensaje_calc = "✅ ¡Su solicitud de crédito ha sido enviada exitosamente! El administrador la revisará pronto."
                         if saldo_sol > 0:
                             cuota_sol = L.calcular_cuota(float(valor_solicitado), L.TASA_MENSUAL_DEFAULT, int(numero_cuotas))
@@ -1136,7 +1159,9 @@ else:
                     with col1:
                         new_user = st.text_input("Usuario (Cédula o ID)").strip().lower()
                         new_nombre = st.text_input("Nombre Completo").strip()
-                        new_correo = st.text_input("Correo (para recuperar la contraseña, opcional)").strip()
+                        new_correo = st.text_input("Correo (para recuperar la contraseña)").strip()
+                        new_telefono = st.text_input("Teléfono / Celular").strip()
+                        new_direccion = st.text_input("Dirección de residencia").strip()
                     with col2:
                         new_pass = st.text_input("Contraseña").strip()
                         new_rol = st.selectbox("Rol", ["asociado", "admin"])
@@ -1152,6 +1177,7 @@ else:
                         else:
                             try:
                                 db.crear_usuario(new_user, hash_password(new_pass), new_nombre, new_rol, new_correo)
+                                db.guardar_contacto(new_user, new_correo, new_telefono, new_direccion)
                                 st.success(f"✅ Usuario **{new_user}** registrado con éxito.")
                             except ValueError as e:
                                 st.error(str(e))
@@ -1178,6 +1204,8 @@ else:
                         nuevo_nombre = st.text_input("Nombre", value=actual["nombre"] or "").strip()
                         nuevo_correo = st.text_input("Correo (para recuperar la contraseña)",
                                                      value=actual["correo"] or "").strip()
+                        nuevo_telefono = st.text_input("Teléfono / Celular", value=actual["telefono"] or "").strip()
+                        nuevo_direccion = st.text_input("Dirección de residencia", value=actual["direccion"] or "").strip()
                         nuevo_rol = st.selectbox("Rol", roles,
                                                  index=roles.index(actual["rol"]) if actual["rol"] in roles else 0)
                         nueva_clave = st.text_input("Asignar contraseña temporal (déjela vacía para no cambiarla). El usuario deberá cambiarla al ingresar",
@@ -1202,7 +1230,7 @@ else:
                             try:
                                 db.actualizar_usuario(sel, nuevo_nombre, nuevo_rol,
                                                       hash_password(nueva_clave) if nueva_clave else None)
-                                db.guardar_correo(sel, nuevo_correo)
+                                db.guardar_contacto(sel, nuevo_correo, nuevo_telefono, nuevo_direccion)
                                 guardado = True
                             except ValueError as e:
                                 st.error(str(e))
@@ -1538,6 +1566,7 @@ else:
                 st.dataframe(
                     solicitudes.drop(columns=["codeudor", "codeudor_nombre"]).rename(columns={
                         "id": "ID", "usuario": "Cédula", "nombre": "Asociado", "linea_credito": "Línea",
+                        "telefono": "Teléfono", "direccion": "Dirección", "correo": "Email",
                         "valor_solicitado": "Valor", "numero_cuotas": "Cuotas", "codeudor_mostrar": "Codeudor",
                         "ahorro": "Ahorro", "saldo_cancelar": "Saldo a cancelar", "excedente": "Excedente a entregar",
                         "fecha": "Fecha", "estado": "Estado", "recibido": "Recibido por el asociado"}).style.format(
